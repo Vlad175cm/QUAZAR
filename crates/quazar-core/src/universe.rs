@@ -16,6 +16,7 @@ use crate::model::{
     DocType, Document, EventData, MissionData, ProjectData, TaskData, TrashItem, UniverseMeta,
     UniverseSummary,
 };
+use crate::recurrence::local_naive;
 
 /// One independent QUAZAR universe (vault directory).
 ///
@@ -176,6 +177,23 @@ pub(crate) fn doc_file_name(title: &str, id: Uuid) -> String {
     format!("{}-{}.md", slugify(title), short_id(id))
 }
 
+/// Move a duplicate-id Markdown file into `docs/.duplicates/` under a hidden
+/// name so subsequent opens (and backups) ignore it. Best-effort: returns the
+/// new path when the rename succeeded.
+fn quarantine_duplicate_doc(docs_dir: &Path, path: &Path) -> Option<PathBuf> {
+    let duplicates_dir = docs_dir.join(".duplicates");
+    fs::create_dir_all(&duplicates_dir).ok()?;
+    let name = path.file_name()?.to_str()?;
+    let mut target = duplicates_dir.join(format!(".duplicate-{name}"));
+    let mut suffix = 2u32;
+    while target.exists() {
+        target = duplicates_dir.join(format!(".duplicate-{suffix}-{name}"));
+        suffix += 1;
+    }
+    fs::rename(path, &target).ok()?;
+    Some(target)
+}
+
 fn normalize_new_document(mut doc: Document) -> Document {
     let trimmed = doc.title.trim();
     if trimmed.is_empty() {
@@ -191,6 +209,81 @@ fn normalize_new_document(mut doc: Document) -> Document {
         _ => {}
     }
     doc
+}
+
+/// Initialize anchors for a brand-new task (or imported task). Existing
+/// caller-supplied anchors are preserved (e.g. an exported series whose
+/// current due is already clamped); missing anchors are derived from the
+/// current due/scheduled values. Non-recurring tasks have no anchors.
+fn initialize_new_task_anchors(task: &mut TaskData) {
+    if task.recurrence.is_none() {
+        task.due_anchor = None;
+        task.scheduled_anchor = None;
+        return;
+    }
+    if task.due_anchor.is_none() {
+        task.due_anchor = task.due.map(local_naive);
+    }
+    if task.scheduled_anchor.is_none() {
+        task.scheduled_anchor = task.scheduled_date;
+    }
+}
+
+/// Reconcile core-managed recurrence anchors when a caller edits an existing
+/// task through [`Universe::upsert_doc`].
+///
+/// * due changed/cleared -> `due_anchor` becomes the new due's local naive
+///   value (or `None`);
+/// * scheduled_date changed/cleared -> `scheduled_anchor` becomes the new
+///   value (or `None`);
+/// * recurrence added, or task data newly created -> both anchors are
+///   initialized from the current due/scheduled values;
+/// * recurrence removed -> both anchors are cleared;
+/// * freq or interval changed -> both anchors reset to current values;
+/// * only `until` changed (or nothing recurrence-related changed) -> existing
+///   core-managed anchors are kept.
+///
+/// Internal recurrence writes (`upsert_doc_internal`) bypass this so that
+/// `complete_task` / `roll_over_recurring` can advance dates while keeping the
+/// original anchors.
+fn reconcile_task_anchors_for_edit(old_task: Option<&TaskData>, new_task: &mut TaskData) {
+    let Some(new_rec) = new_task.recurrence.as_ref() else {
+        new_task.due_anchor = None;
+        new_task.scheduled_anchor = None;
+        return;
+    };
+    let Some(old_task) = old_task else {
+        new_task.due_anchor = new_task.due.map(local_naive);
+        new_task.scheduled_anchor = new_task.scheduled_date;
+        return;
+    };
+    let reset_both = match old_task.recurrence.as_ref() {
+        None => true, // recurrence added
+        Some(old_rec) => old_rec.freq != new_rec.freq || old_rec.step() != new_rec.step(),
+    };
+    if reset_both {
+        new_task.due_anchor = new_task.due.map(local_naive);
+        new_task.scheduled_anchor = new_task.scheduled_date;
+        return;
+    }
+    // Same recurrence cadence (possibly only `until` changed): keep the
+    // core-managed anchors unless the corresponding date was edited.
+    let mut due_anchor = old_task.due_anchor;
+    let mut scheduled_anchor = old_task.scheduled_anchor;
+    if old_task.due != new_task.due {
+        due_anchor = new_task.due.map(local_naive);
+    }
+    if old_task.scheduled_date != new_task.scheduled_date {
+        scheduled_anchor = new_task.scheduled_date;
+    }
+    if due_anchor.is_none() {
+        due_anchor = new_task.due.map(local_naive);
+    }
+    if scheduled_anchor.is_none() {
+        scheduled_anchor = new_task.scheduled_date;
+    }
+    new_task.due_anchor = due_anchor;
+    new_task.scheduled_anchor = scheduled_anchor;
 }
 
 impl Universe {
@@ -242,7 +335,14 @@ impl Universe {
         let mut paths: Vec<PathBuf> = fs::read_dir(&docs_dir)?
             .filter_map(|entry| entry.ok())
             .map(|entry| entry.path())
-            .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("md"))
+            .filter(|p| {
+                p.is_file()
+                    && p.extension().and_then(|e| e.to_str()) == Some("md")
+                    && !p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with('.'))
+            })
             .collect();
         paths.sort();
 
@@ -256,7 +356,10 @@ impl Universe {
                 continue;
             };
             if files.contains_key(&doc.id) {
-                // Duplicate id on disk: keep the first file, ignore the rest.
+                // Duplicate id on disk: keep the first file and move the later
+                // duplicate into `docs/.duplicates/` so it cannot resurface
+                // (e.g. after the kept file is renamed to another slug).
+                quarantine_duplicate_doc(&docs_dir, &path);
                 continue;
             }
             files.insert(doc.id, path);
@@ -371,7 +474,10 @@ impl Universe {
     }
 
     fn insert_new_doc(&mut self, doc: Document) -> Result<()> {
-        let doc = normalize_new_document(doc);
+        let mut doc = normalize_new_document(doc);
+        if let Some(task) = doc.task.as_mut() {
+            initialize_new_task_anchors(task);
+        }
         if self.files.contains_key(&doc.id) || self.docs.iter().any(|d| d.id == doc.id) {
             return Err(QuazarError::AlreadyExists(format!(
                 "document {} already exists",
@@ -406,13 +512,36 @@ impl Universe {
     /// changed, every wikilink in all documents that targeted the old title is
     /// rewritten to the new title (aliases and code blocks preserved), and the
     /// document file is renamed to match the new slug. All writes are atomic.
+    ///
+    /// For task documents this also reconciles the core-managed recurrence
+    /// anchors (`due_anchor`, `scheduled_anchor`) against the previously
+    /// stored task: editing due/scheduled resets the corresponding anchor,
+    /// adding/removing/changing the recurrence cadence resets or clears both,
+    /// and changing only `until` keeps them. Internal recurrence writes
+    /// (`complete_task`, `roll_over_recurring`, reminder firing) use the
+    /// private non-reconciling path instead.
     pub fn upsert_doc(&mut self, doc: Document) -> Result<()> {
+        self.upsert_doc_impl(doc, true)
+    }
+
+    /// Persist a document without caller-edit anchor reconciliation (used by
+    /// the core's own recurrence and reminder machinery).
+    pub(crate) fn upsert_doc_internal(&mut self, doc: Document) -> Result<()> {
+        self.upsert_doc_impl(doc, false)
+    }
+
+    fn upsert_doc_impl(&mut self, doc: Document, reconcile_anchors: bool) -> Result<()> {
         let mut doc = normalize_new_document(doc);
         let Some(pos) = self.docs.iter().position(|d| d.id == doc.id) else {
             return self.insert_new_doc(doc);
         };
 
         let old = self.docs[pos].clone();
+        if reconcile_anchors {
+            if let Some(task) = doc.task.as_mut() {
+                reconcile_task_anchors_for_edit(old.task.as_ref(), task);
+            }
+        }
         let now = Utc::now();
         doc.updated_at = now;
         let title_changed = old.title.trim() != doc.title.trim();
@@ -721,8 +850,11 @@ impl Universe {
     }
 
     /// Permanently delete everything in the trash and remove attachments of
-    /// trashed documents that are no longer referenced. Returns the number of
-    /// trash entries removed.
+    /// trashed documents. Attachments are document-scoped
+    /// (`attachments/<doc-uuid>/`), so a trashed document's attachment
+    /// directory is removed entirely once the document is no longer live;
+    /// same-named files belonging to other documents are untouched. Returns
+    /// the number of trash entries removed.
     pub fn empty_trash(&mut self) -> Result<usize> {
         let trash_dir = self.trash_dir();
         let entries = match fs::read_dir(&trash_dir) {
@@ -750,33 +882,14 @@ impl Universe {
             removed += 1;
         }
 
-        let referenced: std::collections::HashSet<String> = self
-            .docs
-            .iter()
-            .flat_map(|d| d.attachments.iter().map(|a| a.stored_name.clone()))
-            .collect();
         for doc_id in trashed_doc_ids {
             if self.docs.iter().any(|d| d.id == doc_id) {
                 continue;
             }
             let att_dir = self.attachments_dir().join(doc_id.to_string());
-            if !att_dir.is_dir() {
-                continue;
+            if att_dir.is_dir() {
+                let _ = fs::remove_dir_all(&att_dir);
             }
-            if let Ok(rd) = fs::read_dir(&att_dir) {
-                for entry in rd.flatten() {
-                    let path = entry.path();
-                    let referenced_file = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|name| referenced.contains(name));
-                    if !referenced_file && path.is_file() {
-                        let _ = fs::remove_file(&path);
-                    }
-                }
-            }
-            // Remove the directory only if it is now empty.
-            let _ = fs::remove_dir(&att_dir);
         }
         Ok(removed)
     }

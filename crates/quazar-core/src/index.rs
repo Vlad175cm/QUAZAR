@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::error::{QuazarError, Result};
 use crate::markdown::plain_text;
-use crate::model::Document;
+use crate::model::{DocType, Document};
 use crate::universe::Universe;
 
 const SCHEMA: &str = "
@@ -120,17 +120,25 @@ impl Index {
     }
 
     /// Run an FTS5 prefix query over title/body/tags; returns matching ids.
-    pub(crate) fn search_ids(&self, query: &str) -> Result<Vec<Uuid>> {
+    /// When `filter` is set, the document type is filtered in SQL *before*
+    /// the row limit so other types cannot crowd out matching documents.
+    pub(crate) fn search_ids(&self, query: &str, filter: Option<DocType>) -> Result<Vec<Uuid>> {
         let fts_query = build_fts_query(query);
         if fts_query.is_empty() {
             return Err(QuazarError::InvalidInput(
                 "query has no searchable tokens".to_string(),
             ));
         }
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id FROM docs_fts WHERE docs_fts MATCH ?1 ORDER BY rank LIMIT 200")?;
-        let rows = stmt.query_map(params![fts_query], |row| row.get::<_, String>(0))?;
+        let filter_str = filter.map(DocType::as_str);
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM docs_fts
+             WHERE docs_fts MATCH ?1
+               AND (?2 IS NULL OR id IN (SELECT id FROM docs WHERE doc_type = ?2))
+             ORDER BY rank LIMIT 200",
+        )?;
+        let rows = stmt.query_map(params![fts_query, filter_str], |row| {
+            row.get::<_, String>(0)
+        })?;
         let mut ids = Vec::new();
         for row in rows {
             if let Ok(id) = Uuid::parse_str(&row?) {
@@ -143,19 +151,27 @@ impl Index {
 
 /// Build a safe FTS5 MATCH expression from free-form user input.
 ///
-/// Each whitespace-separated token is reduced to alphanumeric/underscore
-/// characters and turned into a prefix term (`token*`). Operators such as
-/// `OR`, `NOT`, `NEAR`, quotes, parentheses or minus signs cannot reach FTS5
-/// syntax. Tokens are implicitly ANDed.
+/// Each whitespace-separated token is split into runs of alphanumeric or
+/// underscore characters; every run becomes a prefix term (`run*`). This makes
+/// queries like `don't`, `readme.md` or `2026-12-26` match how the FTS
+/// tokenizer indexes those strings (`don` + `t`, `readme` + `md`,
+/// `2026` + `12` + `26`). Operators such as `OR`, `NOT`, `NEAR`, quotes,
+/// parentheses or minus signs cannot reach FTS5 syntax because the output
+/// only contains `run*` terms joined by spaces (implicitly ANDed).
 fn build_fts_query(query: &str) -> String {
-    let mut terms = Vec::new();
+    let mut terms: Vec<String> = Vec::new();
     for token in query.split_whitespace() {
-        let cleaned: String = token
-            .chars()
-            .filter(|c| c.is_alphanumeric() || *c == '_')
-            .collect();
-        if !cleaned.is_empty() {
-            terms.push(format!("{cleaned}*"));
+        let mut current = String::new();
+        for ch in token.chars() {
+            if ch.is_alphanumeric() || ch == '_' {
+                current.push(ch);
+            } else if !current.is_empty() {
+                terms.push(format!("{current}*"));
+                current.clear();
+            }
+        }
+        if !current.is_empty() {
+            terms.push(format!("{current}*"));
         }
     }
     terms.join(" ")

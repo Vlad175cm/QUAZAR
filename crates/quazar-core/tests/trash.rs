@@ -148,3 +148,33 @@ fn empty_trash_removes_entries_and_unreferenced_attachments() {
         .join(trashed.to_string())
         .exists());
 }
+
+#[test]
+fn empty_trash_attachment_cleanup_is_doc_scoped() {
+    let (_tmp, mut u) = new_universe();
+    let trashed = u.create_doc(DocType::Note, "Trash with twin").unwrap();
+    let kept = u.create_doc(DocType::Note, "Keep with twin").unwrap();
+    // Same filename and bytes -> identical stored_name in separate doc dirs.
+    let trashed_att = u
+        .add_attachment_bytes(trashed, "twin.txt", b"same bytes")
+        .unwrap();
+    let kept_att = u
+        .add_attachment_bytes(kept, "twin.txt", b"same bytes")
+        .unwrap();
+    assert_eq!(trashed_att.stored_name, kept_att.stored_name);
+    let trashed_path = u.attachment_path(trashed, &trashed_att).unwrap();
+    let kept_path = u.attachment_path(kept, &kept_att).unwrap();
+    assert_ne!(trashed_path, kept_path);
+
+    u.delete_doc(trashed).unwrap();
+    assert_eq!(u.empty_trash().unwrap(), 1);
+
+    // The trashed doc's attachment directory is removed even though a live
+    // document has a reference with the same stored_name...
+    assert!(!trashed_path.exists());
+    assert!(!u.attachments_dir().join(trashed.to_string()).exists());
+    // ...and the live document's own file is untouched.
+    assert!(kept_path.is_file());
+    assert_eq!(u.attachment_path(kept, &kept_att), Some(kept_path));
+    assert_eq!(u.get(kept).unwrap().attachments.len(), 1);
+}

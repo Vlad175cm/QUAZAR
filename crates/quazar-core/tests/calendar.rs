@@ -272,3 +272,50 @@ fn docs_on_date_collects_daily_docs_tasks_and_events() {
     assert!(!ids.contains(&event_elsewhere));
     assert_eq!(ids.len(), 7);
 }
+
+#[test]
+fn weekly_timed_event_keeps_local_wall_clock_across_dst() {
+    // DST exercise: run with TZ=Europe/Berlin (transition 2026-03-29) or
+    // TZ=America/New_York (transition 2026-03-08). Also passes under TZ=UTC,
+    // Asia/Tokyo, Pacific/Honolulu and other zones without DST transitions.
+    let (_tmp, mut u) = new_universe();
+    let start = common::local_dt(2026, 3, 1, 9, 0);
+    let start_local = start.with_timezone(&chrono::Local).naive_local();
+    assert_eq!(
+        start_local.time(),
+        chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap()
+    );
+
+    let mut doc = Document::new(DocType::Event, "Weekly sync");
+    let event = doc.event.as_mut().unwrap();
+    event.start = start;
+    event.end = start + chrono::Duration::hours(1);
+    event.recurrence = Some(Recurrence::new(RecurrenceFreq::Weekly, 1, None));
+    let id = doc.id;
+    u.upsert_doc(doc).unwrap();
+
+    let occ = u.events_between(date(2026, 3, 1), date(2026, 4, 12));
+    let weekly: Vec<_> = occ.iter().filter(|o| o.doc_id == id).collect();
+    // Mar 1, 8, 15, 22, 29, Apr 5, 12
+    assert_eq!(weekly.len(), 7, "occurrences: {weekly:?}");
+    for (i, occurrence) in weekly.iter().enumerate() {
+        let local = occurrence.start.with_timezone(&chrono::Local).naive_local();
+        assert_eq!(
+            local.time(),
+            chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+            "occurrence {i} drifted to {local}"
+        );
+        assert_eq!(
+            local.date(),
+            date(2026, 3, 1) + chrono::Duration::days(7 * i as i64),
+            "occurrence {i} date"
+        );
+    }
+    // The UTC instants actually change across the DST switch (where one
+    // exists): a wall-clock implementation still spans the same local times.
+    let last_local = weekly.last().unwrap().start.with_timezone(&chrono::Local);
+    assert_eq!(
+        last_local.time(),
+        chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap()
+    );
+}

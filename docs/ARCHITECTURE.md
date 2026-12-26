@@ -73,7 +73,7 @@ In `paint`, a tiny full-screen pipeline samples the composite texture into the e
 - **Search**: FTS5 results in a floating palette; selecting a result stores camera pose, flies to the star, selects it and highlights linked documents. A second Enter/Open opens the editor.
 - **Temporal Space** is hidden until the user first opens Calendar/Temporal; this flips `UniverseMeta.temporal_visible` and saves it.
 - **Universes**: switching saves the current universe, opens another vault folder, resets the camera, and plays a portal flash/SFX.
-- **Lock screen**: when `AppConfig.password_hash` is set, startup (if lock_on_startup), `Ctrl+L`, or idle timeout locks the UI. The lock screen renders the same 3D scene with a slow cinematic orbit, a full-screen glass prompt and reactive lensing/particles; a failed attempt plays a soft red pulse/shake, a successful Argon2 verification fades the UI in and flies the camera back to the saved pose. The vault remains plain Markdown on disk.
+- **Lock screen**: when `AppConfig.password_hash` is set, startup (if lock_on_startup), `Ctrl+L`, or idle timeout locks the UI. The lock screen renders the same 3D scene with a slow cinematic orbit around the black hole, a dim overlay and a centered glass prompt; a failed attempt plays a soft red edge pulse, shakes the card and clears the field, while a successful Argon2 verification fades the UI back in and flies the camera to the saved pose. Pending editor/day buffers are flushed first; if saving fails, locking is aborted so nothing is lost. The vault remains plain Markdown on disk.
 
 ## Data flow & persistence
 
@@ -81,12 +81,12 @@ In `paint`, a tiny full-screen pipeline samples the composite texture into the e
 - **Auto-save**: the editor keeps a working copy of the open document; 500 ms after the last edit (or on `Ctrl+S`/close) it calls `upsert_doc`. Pending edits are flushed before closing, switching documents/universes, or locking. If writing fails, the editor stays open with the unsaved buffer and shows a persistent error.
 - **Daily docs**: `ensure_daily_doc(date, Journal|Plan)` creates the Markdown file lazily; the Day view opens buffers only when the user types.
 - **Attachments**: allowlisted files ≤ 25 MB are copied to `attachments/<doc-uuid>/<sha12>-<name>` and referenced from frontmatter; no symlinks or traversal.
-- **Backups**: zip snapshots in `backups/` (daily on first launch + before migrations, keep 7 daily + 4 weekly), manual backup/restore in Settings. Import/export Markdown folder; `.quazar.zip` for full backups.
+- **Backups**: at startup `quazar-app::backup_rotation` creates a zip snapshot in `backups/` if none exists from the last 24 hours, then prunes older snapshots down to the newest 7 plus the newest snapshot of each of up to 4 older ISO weeks. Manual “Backup now” exists in Settings → Data and Universes. Core provides safe zip-slip/bomb-protected `restore_backup` (covered by tests); the v1 Settings UI creates and lists backups but has no one-click restore button. Import/export of a Markdown folder is available in Settings.
 - **Config**: `AppConfig` in `~/.config/quazar/config.toml` (vault root, current universe, quality, volumes, dimming, lock settings, Argon2 hash). Runtime state: logs in `~/.local/state/quazar/`.
 
 ## Security & offline guarantees
 
-- No HTTP client, no listening sockets, no telemetry, no update checks. Only D-Bus notifications (optional) and explicit `xdg-open` for external links/attachments (with confirmation).
+- No HTTP client, no listening sockets, no telemetry, no update checks, and no external process launching: QUAZAR never calls `xdg-open` or a browser; external links and remote images in Markdown are never opened or fetched. Reminders are in-app (toast + pulsing star), not desktop notifications.
 - Markdown preview never executes raw HTML; external resources are not fetched; link schemes are allowlisted.
 - Attachments reject symlinks, path traversal (`..`), executables/scripts/SVG/HTML by allowlist; `attachment_path` verifies canonical containment inside the vault.
 - Password is only a UI lock (Argon2id PHC hash in config); vault files stay plaintext and readable outside the app (explicit user decision).

@@ -29,6 +29,13 @@ fn full_task_doc() -> Document {
             2,
             Some(NaiveDate::from_ymd_opt(2026, 12, 31).unwrap()),
         )),
+        due_anchor: Some(
+            NaiveDate::from_ymd_opt(2026, 1, 31)
+                .unwrap()
+                .and_hms_opt(9, 30, 0)
+                .unwrap(),
+        ),
+        scheduled_anchor: Some(NaiveDate::from_ymd_opt(2026, 2, 5).unwrap()),
         reminders: vec![
             Reminder {
                 at: Utc.with_ymd_and_hms(2026, 2, 10, 8, 0, 0).unwrap(),

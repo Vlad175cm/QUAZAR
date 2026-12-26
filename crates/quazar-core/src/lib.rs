@@ -26,12 +26,14 @@ pub mod index;
 pub mod links;
 pub mod markdown;
 pub mod model;
+mod recurrence;
 pub mod search;
 pub mod tasks;
 pub mod universe;
 
 pub use attachments::{
     ALLOWED_ATTACHMENT_EXTENSIONS, MAX_ATTACHMENTS_PER_DOC, MAX_ATTACHMENT_SIZE,
+    MAX_ATTACHMENT_TOTAL_PER_DOC,
 };
 pub use backup::restore_backup;
 pub use config::{AppConfig, Paths, QualityPreset};

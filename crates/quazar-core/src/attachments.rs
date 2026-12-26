@@ -22,6 +22,10 @@ pub const MAX_ATTACHMENT_SIZE: u64 = 25 * 1024 * 1024;
 /// Maximum number of attachments per document.
 pub const MAX_ATTACHMENTS_PER_DOC: usize = 20;
 
+/// Total attachment size budget per document when importing Markdown
+/// directories (attachments beyond this budget are dropped with a warning).
+pub const MAX_ATTACHMENT_TOTAL_PER_DOC: u64 = 64 * 1024 * 1024;
+
 fn extension_of(filename: &str) -> Option<String> {
     let (_, ext) = filename.rsplit_once('.')?;
     if ext.is_empty() {
@@ -51,7 +55,7 @@ fn mime_for(filename: &str) -> Option<&'static str> {
 
 /// Validate a user-supplied attachment file name: no path separators, no
 /// `..`, no NUL/control characters, and an allow-listed extension.
-fn validate_filename(filename: &str) -> Result<()> {
+pub(crate) fn validate_filename(filename: &str) -> Result<()> {
     if filename.is_empty() {
         return Err(QuazarError::Attachment("file name is empty".to_string()));
     }
@@ -133,7 +137,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
-fn is_safe_component(name: &str) -> bool {
+pub(crate) fn is_safe_component(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
@@ -141,6 +145,23 @@ fn is_safe_component(name: &str) -> bool {
         && !name.contains('\\')
         && !name.contains("..")
         && !name.contains('\0')
+}
+
+/// Content checks shared by `add_attachment_bytes` and Markdown import:
+/// enforces the 25 MB per-file limit and rejects executable magic bytes.
+pub(crate) fn validate_attachment_content(bytes: &[u8]) -> Result<()> {
+    if bytes.len() as u64 > MAX_ATTACHMENT_SIZE {
+        return Err(QuazarError::Attachment(format!(
+            "file exceeds the {} MB limit",
+            MAX_ATTACHMENT_SIZE / (1024 * 1024)
+        )));
+    }
+    if bytes.starts_with(b"\x7fELF") {
+        return Err(QuazarError::Attachment(
+            "executable files are not allowed".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 impl Universe {
@@ -193,7 +214,8 @@ impl Universe {
     ///
     /// The stored name is `<sha256[..12]>-<sanitized-filename>`. Re-adding the
     /// same content with the same original filename to the same document
-    /// returns the existing reference (dedupe).
+    /// returns the existing reference (dedupe); if the stored file is missing
+    /// from disk it is restored from `bytes`.
     pub fn add_attachment_bytes(
         &mut self,
         doc_id: Uuid,
@@ -204,24 +226,26 @@ impl Universe {
             return Err(QuazarError::NotFound(format!("document {doc_id}")));
         }
         validate_filename(filename)?;
-        if bytes.len() as u64 > MAX_ATTACHMENT_SIZE {
-            return Err(QuazarError::Attachment(format!(
-                "file exceeds the {} MB limit",
-                MAX_ATTACHMENT_SIZE / (1024 * 1024)
-            )));
-        }
-        if bytes.starts_with(b"\x7fELF") {
-            return Err(QuazarError::Attachment(
-                "executable files are not allowed".to_string(),
-            ));
-        }
+        validate_attachment_content(bytes)?;
         let sha256 = sha256_hex(bytes);
         if let Some(existing) = self.get(doc_id).and_then(|doc| {
             doc.attachments
                 .iter()
-                .find(|a| a.sha256 == sha256 && a.filename == filename)
+                .find(|a| {
+                    a.sha256 == sha256
+                        && a.filename == filename
+                        && is_safe_component(&a.stored_name)
+                })
                 .cloned()
         }) {
+            // Dedupe: make sure the stored file actually exists (it may have
+            // been deleted manually or lost during a partial import).
+            let dir = self.attachments_dir().join(doc_id.to_string());
+            let path = dir.join(&existing.stored_name);
+            if !path.exists() {
+                fs::create_dir_all(&dir)?;
+                atomic_write(&path, bytes)?;
+            }
             return Ok(existing);
         }
         let current_count = self
@@ -280,8 +304,11 @@ impl Universe {
         Some(candidate)
     }
 
-    /// Remove an attachment reference from a document. The stored file is
-    /// deleted only when no document references that `stored_name` anymore.
+    /// Remove an attachment reference from a document. Attachments are
+    /// document-scoped (`attachments/<doc-uuid>/<stored_name>`), so the stored
+    /// file is deleted when the same document has no remaining reference to
+    /// that `stored_name` (references in other documents live in their own
+    /// directories and never keep this file alive).
     pub fn remove_attachment(&mut self, doc_id: Uuid, stored_name: &str) -> Result<()> {
         if !is_safe_component(stored_name) {
             return Err(QuazarError::InvalidInput(format!(
@@ -301,14 +328,10 @@ impl Universe {
             })?;
         doc.attachments.remove(pos);
 
-        let same_doc_ref = doc.attachments.iter().any(|a| a.stored_name == stored_name);
-        let other_doc_ref = self
-            .docs
-            .iter()
-            .any(|d| d.id != doc_id && d.attachments.iter().any(|a| a.stored_name == stored_name));
+        let still_referenced_in_doc = doc.attachments.iter().any(|a| a.stored_name == stored_name);
         self.upsert_doc(doc)?;
 
-        if !same_doc_ref && !other_doc_ref {
+        if !still_referenced_in_doc {
             let dir = self.attachments_dir().join(doc_id.to_string());
             let path = dir.join(stored_name);
             if path.is_file() {

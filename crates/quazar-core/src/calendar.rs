@@ -2,11 +2,12 @@
 
 use std::collections::HashSet;
 
-use chrono::{DateTime, Duration, Local, Months, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use uuid::Uuid;
 
 use crate::error::Result;
 use crate::model::{DailyKind, DocType, Document, EventOccurrence, Recurrence, RecurrenceFreq};
+use crate::recurrence::{event_occurrence_start, local_date};
 use crate::universe::Universe;
 
 /// Hard cap on occurrences emitted per event.
@@ -14,16 +15,10 @@ const MAX_EVENT_OCCURRENCES: usize = 400;
 /// Safety cap on expansion loop iterations for a single event.
 const MAX_EXPANSION_ITERATIONS: usize = 100_000;
 
-/// Calendar date of an instant in the system's local time zone (the same
-/// timezone the UI uses for day grids and date labels).
-pub(crate) fn local_date(dt: DateTime<Utc>) -> NaiveDate {
-    dt.with_timezone(&Local).date_naive()
-}
-
 /// Calendar date used for day-grid placement: all-day events use the UTC
 /// date part of their stored (UTC midnight) timestamps; timed events use the
 /// local-calendar date of their instant.
-fn event_date(dt: DateTime<Utc>, all_day: bool) -> NaiveDate {
+pub(crate) fn event_date(dt: DateTime<Utc>, all_day: bool) -> NaiveDate {
     if all_day {
         dt.date_naive()
     } else {
@@ -61,30 +56,16 @@ fn occurrence_of(doc: &Document, start: DateTime<Utc>, end: DateTime<Utc>) -> Ev
 
 /// Start of occurrence number `k` (zero-based), computed from the series
 /// anchor. Monthly/yearly additions are calendar-aware with day clamping and
-/// keep the anchor day where possible (Jan 31 -> Feb 28 -> Mar 31).
-fn occurrence_start_at(base: DateTime<Utc>, rec: &Recurrence, k: i64) -> Option<DateTime<Utc>> {
-    if k < 0 {
-        return None;
-    }
-    let interval = i64::from(rec.step());
-    match rec.freq {
-        RecurrenceFreq::Daily => {
-            let days = interval.checked_mul(k)?;
-            base.checked_add_signed(Duration::try_days(days)?)
-        }
-        RecurrenceFreq::Weekly => {
-            let days = interval.checked_mul(k)?.checked_mul(7)?;
-            base.checked_add_signed(Duration::try_days(days)?)
-        }
-        RecurrenceFreq::Monthly => {
-            let months = u32::try_from(interval.checked_mul(k)?).ok()?;
-            base.checked_add_months(Months::new(months))
-        }
-        RecurrenceFreq::Yearly => {
-            let months = u32::try_from(interval.checked_mul(k)?.checked_mul(12)?).ok()?;
-            base.checked_add_months(Months::new(months))
-        }
-    }
+/// keep the anchor day where possible (Jan 31 -> Feb 28 -> Mar 31). Timed
+/// series preserve local wall-clock time across DST transitions; all-day
+/// series step in UTC date terms.
+fn occurrence_start_at(
+    base: DateTime<Utc>,
+    rec: &Recurrence,
+    k: i64,
+    all_day: bool,
+) -> Option<DateTime<Utc>> {
+    event_occurrence_start(base, rec, k, all_day)
 }
 
 fn occurrences_for_doc(doc: &Document, from: NaiveDate, to: NaiveDate) -> Vec<EventOccurrence> {
@@ -144,7 +125,7 @@ fn occurrences_for_doc(doc: &Document, from: NaiveDate, to: NaiveDate) -> Vec<Ev
             break;
         }
         iterations += 1;
-        let Some(occ_start) = occurrence_start_at(base_start, rec, k) else {
+        let Some(occ_start) = occurrence_start_at(base_start, rec, k, all_day) else {
             break;
         };
         if event_date(occ_start, all_day) > to {

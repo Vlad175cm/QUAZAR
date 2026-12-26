@@ -127,19 +127,76 @@ fn seed_demo_creates_a_rich_showcase() {
     assert!(today_titles.contains("Design Review"));
     assert!(today_titles.contains("Focus Block"));
     assert!(today_titles.contains("QUAZAR Launch Day"));
+    let local_time = |h: u32, m: u32| chrono::NaiveTime::from_hms_opt(h, m, 0).unwrap();
+    let design = todays.iter().find(|o| o.title == "Design Review").unwrap();
+    assert_eq!(
+        design.start.with_timezone(&Local).time(),
+        local_time(12, 0),
+        "Design Review should be 12:00 local wall-clock time"
+    );
+    assert_eq!(design.end.with_timezone(&Local).time(), local_time(13, 30));
+    let focus = todays.iter().find(|o| o.title == "Focus Block").unwrap();
+    assert_eq!(focus.start.with_timezone(&Local).time(), local_time(12, 0));
+    assert_eq!(focus.end.with_timezone(&Local).time(), local_time(14, 0));
+
     let launch = todays
         .iter()
         .find(|o| o.title == "QUAZAR Launch Day")
         .unwrap();
     assert!(launch.all_day);
+    // All-day boundaries stay at UTC midnight of the calendar dates.
+    assert_eq!(launch.start, today.and_hms_opt(0, 0, 0).unwrap().and_utc());
+    assert_eq!(
+        launch.end,
+        (today + Duration::days(2))
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+    );
     let upcoming = u.events_between(today, today + Duration::days(21));
-    let standups = upcoming
+    let standup_occ: Vec<_> = upcoming
         .iter()
         .filter(|o| o.title == "Team Standup")
-        .count();
-    assert!(standups >= 2, "weekly standup should recur, got {standups}");
+        .collect();
+    assert!(
+        standup_occ.len() >= 2,
+        "weekly standup should recur, got {}",
+        standup_occ.len()
+    );
+    for occurrence in &standup_occ {
+        let start = occurrence.start.with_timezone(&Local);
+        let end = occurrence.end.with_timezone(&Local);
+        assert_eq!(start.time(), local_time(12, 0));
+        assert_eq!(end.time(), local_time(12, 30));
+    }
+    assert_eq!(
+        standup_occ[0].start.with_timezone(&Local).date_naive(),
+        today + Duration::days(1)
+    );
     let past = u.events_on(today - Duration::days(5));
-    assert!(past.iter().any(|o| o.title == "Past Hack Night"));
+    let hack_night = past
+        .iter()
+        .find(|o| o.title == "Past Hack Night")
+        .expect("past hack night");
+    assert_eq!(
+        hack_night.start.with_timezone(&Local).time(),
+        local_time(12, 0)
+    );
+
+    // Timed task dates are built in local wall-clock time too.
+    let morning = u.docs.iter().find(|d| d.title == "Morning review").unwrap();
+    let morning_due = morning.task.as_ref().unwrap().due.unwrap();
+    let morning_local = morning_due.with_timezone(&Local);
+    assert_eq!(morning_local.date_naive(), today);
+    assert_eq!(morning_local.time(), local_time(12, 0));
+    let diary = u
+        .docs
+        .iter()
+        .find(|d| d.doc_type == DocType::Diary)
+        .unwrap();
+    let diary_local = diary.created_at.with_timezone(&Local);
+    assert_eq!(diary_local.date_naive(), today - Duration::days(1));
+    assert_eq!(diary_local.time(), local_time(21, 30));
 
     // Journal and Plan for today exist, are linked from docs_on_date, and are
     // not duplicated on lazy creation.

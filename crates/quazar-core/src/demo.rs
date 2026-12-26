@@ -8,12 +8,23 @@ use crate::model::{
     DailyKind, DocType, Document, MissionData, MissionStage, Priority, Recurrence, RecurrenceFreq,
     Reminder, TaskStatus,
 };
+use crate::recurrence::{local_date, resolve_local};
 use crate::universe::Universe;
 
+/// Build a timed demo instant at the given local wall-clock time.
 fn day_at(today: NaiveDate, offset_days: i64, hour: u32, minute: u32) -> DateTime<Utc> {
     let date = today + Duration::days(offset_days);
-    date.and_hms_opt(hour, minute, 0)
-        .expect("demo hour/minute are valid")
+    let naive = date
+        .and_hms_opt(hour, minute, 0)
+        .expect("demo hour/minute are valid");
+    resolve_local(naive)
+}
+
+/// Build an all-day boundary instant: UTC midnight of the calendar date.
+fn utc_midnight(today: NaiveDate, offset_days: i64) -> DateTime<Utc> {
+    let date = today + Duration::days(offset_days);
+    date.and_hms_opt(0, 0, 0)
+        .expect("midnight is valid")
         .and_utc()
 }
 
@@ -63,7 +74,7 @@ pub fn seed_demo_universe(u: &mut Universe) -> Result<usize> {
         return Ok(0);
     }
     let now = Utc::now();
-    let today = now.with_timezone(&chrono::Local).date_naive();
+    let today = local_date(now);
     let yesterday = today - Duration::days(1);
     let plan_title = format!("Plan — {}", today.format("%d %b %Y"));
     let mut created = 0usize;
@@ -691,8 +702,8 @@ Real link: [[Zettelkasten]].\n"
             doc.tags = tags(&["quazar", "milestone"]);
             doc.body = "Celebrate shipping [[QUAZAR]]! See [[Welcome to QUAZAR]].\n".to_string();
             let event = doc.event.as_mut().expect("event defaults");
-            event.start = day_at(today, 0, 0, 0);
-            event.end = day_at(today, 2, 0, 0);
+            event.start = utc_midnight(today, 0);
+            event.end = utc_midnight(today, 2);
             event.all_day = true;
             event.location = Some("Everywhere".into());
         },

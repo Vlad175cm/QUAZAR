@@ -119,7 +119,13 @@ All types are `serde` `snake_case`, `Debug`, `Clone`, `PartialEq`.
 ### Structs
 
 ```rust
-pub struct Recurrence { pub freq: RecurrenceFreq, pub interval: u32, pub until: Option<NaiveDate> }
+pub struct Recurrence {
+    pub freq: RecurrenceFreq, pub interval: u32, pub until: Option<NaiveDate>,
+    // Legacy cache kept only for serde compatibility with earlier vault files.
+    // The core ignores it and recomputes recurring event reminder offsets
+    // dynamically; new writes leave it empty. Serde-default, omitted when empty.
+    pub reminder_offsets: Vec<Option<i64>>,
+}
 impl Recurrence { pub fn new(freq, interval, until) -> Self; pub fn step(&self) -> u32 /* >= 1 */ }
 
 pub struct Reminder { pub at: DateTime<Utc>, pub message: Option<String>, pub fired: bool }
@@ -128,6 +134,10 @@ pub struct TaskData {
     pub status: TaskStatus, pub priority: Priority,
     pub due: Option<DateTime<Utc>>, pub scheduled_date: Option<NaiveDate>,
     pub parent_id: Option<Uuid>, pub recurrence: Option<Recurrence>,
+    // Serde-default optional anchors managed by the core so recurring dates
+    // never drift (see Tasks below). Omitted when `None`.
+    pub due_anchor: Option<chrono::NaiveDateTime>, // local wall-clock anchor
+    pub scheduled_anchor: Option<NaiveDate>,      // calendar-date anchor
     pub reminders: Vec<Reminder>, pub completed_at: Option<DateTime<Utc>>,
 }
 
@@ -224,6 +234,9 @@ pub fn render_markdown_preview(markdown: &str) -> String;
   appends `…` (the ellipsis counts toward the limit).
 * `render_markdown_preview`: sanitized HTML for previews.
   * Raw HTML (`Html`/`InlineHtml`) is HTML-escaped, never emitted as markup.
+  * Link and image destinations containing ASCII or Unicode control
+    characters (tabs, newlines, C0/C1 controls) are rejected before any
+    trimming or scheme/path checks.
   * Links allowed only for `http`, `https`, `mailto`, `quazar` schemes,
     `#fragments` and relative paths without `..`. Anything else renders as
     `<span class="link-disabled">text</span>`.
@@ -253,10 +266,16 @@ u.save_meta(&self) -> Result<()>
 
 * `create`: fails if `dir/universe.toml` exists; creates `docs/`,
   `attachments/`, `.trash/`, `backups/`, `universe.toml` and the index.
-* `open`: reads `universe.toml`, loads every `docs/*.md`, rebuilds the index
-  from the files. Corrupt or unopenable `index.sqlite` is deleted and
-  recreated automatically. Unparsable Markdown files are skipped (not deleted);
-  duplicate ids keep the first file (sorted by name).
+* `open`: reads `universe.toml`, loads every non-hidden `docs/*.md`, rebuilds
+  the index from the files. Corrupt or unopenable `index.sqlite` is deleted
+  and recreated automatically. Unparsable Markdown files are skipped (not
+  deleted). Duplicate ids keep the first file (sorted by name) and **quarantine
+  later duplicates** by renaming them into `docs/.duplicates/.duplicate-<name>`
+  (hidden directory/file, ignored by open and Markdown exports); a stale
+  duplicate can therefore never resurface after the kept document is renamed
+  to a different slug. Backups preserve quarantined files under a clearly
+  separated `quarantine/**` path (restored to `<dir>/quarantine/`, never loaded
+  as documents); Markdown exports contain only live documents.
 * `list`: returns summaries for direct child directories of `vault_root` that
   contain a valid `universe.toml`, sorted by name; a missing root returns an
   empty list.
@@ -284,6 +303,19 @@ u.touch_opened(id: Uuid) -> Result<()>
   file to match the new slug, updates the index. If the id is new, inserts the
   document with the timestamps supplied. Normalizes empty titles to the type
   default and fills missing structured data for Task/Event/Project/Mission.
+  * **Task anchor reconciliation (caller edits)**: for existing tasks,
+    `upsert_doc` reconciles the core-managed anchors against the previously
+    stored task: due changed/cleared → `due_anchor` becomes the new due's
+    local naive value (or `None`); `scheduled_date` changed/cleared →
+    `scheduled_anchor` becomes the new value (or `None`); recurrence added or
+    task data newly created (type conversion / `None` → `Some`) → both anchors
+    initialized from current due/scheduled; recurrence removed → both cleared;
+    `freq` or `interval` changed → both reset to current due/scheduled; only
+    `until` changed (or nothing relevant) → existing anchors kept. New
+    documents initialize missing anchors from due/scheduled. Internal
+    recurrence writes (`complete_task`, `roll_over_recurring`, reminder
+    handling) use a private persist path that bypasses this reconciliation so
+    they can advance dates while preserving the original anchor.
 * `rename_doc` is `upsert_doc` with a new title.
 * `touch_opened`: sets `last_opened_at = now`, persists the file and updates
   the index; does **not** change `updated_at`.
@@ -319,10 +351,14 @@ u.search(query: &str, filter: Option<DocType>) -> Result<Vec<SearchHit>>
 * Empty/whitespace query: up to 50 documents (newest `updated_at` first),
   honoring `filter`, `score = 0.0`.
 * Non-empty query: FTS5 (`unicode61 remove_diacritics 2`) prefix search over
-  title, plain-text body and tags; terms are implicitly ANDed; FTS operators
-  and punctuation in user input are neutralized. Results are re-scored so title
-  matches rank above tag/body matches, then sorted by score, `updated_at`
-  desc, title. Limit 100. `snippet = excerpt(body, 160)`.
+  title, plain-text body and tags. Each whitespace token is split into runs of
+  alphanumeric/underscore characters and every run becomes a prefix term, so
+  `don't`, `readme.md` and `2026-12-26` become `don* t*`, `readme* md*` and
+  `2026* 12* 26*`; terms are implicitly ANDed and FTS operators/punctuation
+  cannot reach FTS5 syntax. When `filter` is set it is applied in SQL before
+  the row limit, so other document types cannot crowd out results. Results are
+  re-scored so title matches rank above tag/body matches, then sorted by score,
+  `updated_at` desc, title. Limit 100. `snippet = excerpt(body, 160)`.
 * If FTS fails or the index is unavailable, falls back to a case-insensitive
   substring scan over the in-memory documents (all tokens present).
 * `rebuild_index(&mut self) -> Result<()>` drops/recreates tables and inserts
@@ -344,8 +380,9 @@ u.empty_trash() -> Result<usize>                  // number of entries removed
 * `restore_trash` validates the trash id (single path component), parses the
   trashed Markdown, writes it back under a fresh unique `docs/` path and
   removes the trash entry. Errors if the id already exists / entry is missing.
-* `empty_trash` deletes all trash directories and removes attachments of
-  trashed documents that are not referenced by any remaining document.
+* `empty_trash` deletes all trash directories and removes the document-scoped
+  `attachments/<trashed-doc-uuid>/` directory of each trashed document that is
+  no longer live. Same-named files owned by other documents are untouched.
 
 ### Tasks and reminders
 
@@ -362,27 +399,49 @@ u.mark_reminder_fired(doc_id: Uuid, idx: usize) -> Result<()>
 checklist_progress(body: &str) -> (u32, u32)         // free function, [x]/[ ] items
 ```
 
+`checklist_progress` counts task-list lines (`- [ ]`, `- [x]`, `* [X]`, ...)
+outside fenced code blocks (``` and ~~~); checkbox-like lines inside fences are
+ignored.
+
+* **Anchored recurrence (no drift)**: `TaskData` stores serde-default optional
+  anchors `due_anchor: Option<NaiveDateTime>` (local wall-clock) and
+  `scheduled_anchor: Option<NaiveDate>`. They are initialized from the original
+  due/scheduled value (or reconciled by `upsert_doc` when the caller edits the
+  task, see Document CRUD) and preserved across completions/rollovers. Every
+  next occurrence is computed as `anchor + k` calendar steps (never by
+  stepping an already-clamped value), so monthly
+  `Jan 31 → Feb 28 → Mar 31 → Apr 30 → May 31` and yearly
+  `Feb 29 2024 → Feb 28 2025 → … → Feb 29 2028` do not drift.
+* **Local wall-clock / DST**: timed `due` recurrences step in local naive
+  wall-clock time and resolve back to UTC (ambiguous local times → earliest
+  valid instant; nonexistent spring-forward times → shifted forward minute by
+  minute to the first valid instant, e.g. `02:30 → 03:00` in a one-hour gap).
+  A weekly task due 09:00 local stays at 09:00 local across DST switches.
+  `scheduled_date` recurrences use plain calendar dates.
 * `complete_task`:
   * Non-task / missing id → error.
   * Already `Done` or `Cancelled` → status `Done`, `completed_at = now`,
     returns `Done` (no recurrence).
   * Open task without recurrence → `Done`, `completed_at = now`, returns
     `Done`.
-  * Open task with recurrence: advances `due` (time-of-day preserved) and/or
-    `scheduled_date` to the first occurrence strictly after `max(now, anchor)`
-    (if the anchor is in the future, one step past it; if in the past, skips
-    missed occurrences). Monthly/yearly use `chrono::Months` calendar addition
-    with day clamping (`Jan 31 → Feb 28`). If there is no anchor, the next
-    `scheduled_date` is scheduled from today. If the next date is after
-    `until`, the task is marked `Done` instead. Otherwise: dates updated,
-    status `Todo`, `completed_at = Some(now)`, all reminders shifted by the
-    due-date delta (or scheduled-day delta) and `fired` reset to `false`;
-    returns `Recurred { next_due, next_scheduled }`.
-* `roll_over_recurring(now)`: advances open recurring tasks whose due/scheduled
-  anchor is at or before `now` to the first occurrence after `now` (shifting
-  reminders, resetting `fired`), or marks them done if the series passed
-  `until`. Tasks with future anchors are untouched. Returns the count updated.
-  Call at startup to catch up missed recurrences.
+  * Open task with recurrence: advances `due` and/or `scheduled_date` to the
+    first anchored occurrence strictly after `max(now, old value)` (if the
+    current value is in the future, the next occurrence after it; if in the
+    past, skips missed occurrences). If there is no anchor at all, the next
+    `scheduled_date` is scheduled from today (anchored on today). If the next
+    due (local date) or scheduled date is after `until`, the task is marked
+    `Done` instead. Otherwise: dates and anchors updated, status `Todo`,
+    `completed_at = Some(now)`, all reminders shifted by the due-date delta (or
+    scheduled-day delta) and `fired` reset to `false`; returns
+    `Recurred { next_due, next_scheduled }`.
+* `roll_over_recurring(now)`: advances open recurring tasks that are overdue:
+  a `due` at or before `now`, or a `scheduled_date` **strictly before** today
+  (local calendar date). A task scheduled for today is not overdue and is left
+  completely unchanged (dates and reminders), even if its `due` is later today.
+  Overdue anchors advance to the first anchored occurrence after `now` (or
+  after today for scheduled dates), shifting reminders and resetting `fired`;
+  if the series passed `until`, the task is marked `Done`. Returns the count of
+  tasks updated. Call at startup to catch up missed recurrences.
 * `tasks_for_date`: open (`Todo`/`InProgress`) tasks with
   `scheduled_date == date` or local calendar date of `due` == `date`, sorted by
   priority desc, deadline asc (no deadline last), title.
@@ -395,8 +454,30 @@ checklist_progress(body: &str) -> (u32, u32)         // free function, [x]/[ ] i
 * `complete_project`: sets `ProjectData { status: Completed, completed_at: Some(now) }`.
 * `due_reminders`: unfired task/event reminders with `at <= now`, sorted by
   time; message falls back to the document title; returns
-  `(doc_id, reminder_index, message)`.
-* `mark_reminder_fired`: sets `fired = true` at `reminder_index` and persists.
+  `(doc_id, reminder_index, message)`. For **recurring events** `reminder.at`
+  holds the next pending occurrence's reminder instant, so it fires once
+  `at <= now` and `fired == false`. A recurring event whose `until` precedes
+  its first occurrence has no reminders.
+* `mark_reminder_fired`: persists the document (public signature unchanged; it
+  uses `Utc::now()` internally; a crate-internal `mark_reminder_fired_at`
+  variant takes an explicit `now` for deterministic tests).
+  * Non-recurring task/event: sets `fired = true` (unchanged behaviour).
+  * Recurring event: reminder offsets are **recomputed dynamically** from the
+    occurrence nearest `reminder.at`, never read from the legacy
+    `Recurrence::reminder_offsets` cache:
+    * timed events: `offset = reminder.at - nearest occurrence start` (so a
+      reminder added for a later monthly occurrence, or edited/deleted and
+      re-added at the same index, is interpreted from its actual `at` value);
+    * all-day events: reminders are interpreted as a local wall-clock time on
+      a local date relative to the occurrence's calendar date, so a 09:00
+      local reminder stays 09:00 local across DST transitions.
+    `reminder.at` then advances to the first occurrence reminder strictly after
+    `max(reminder.at, now)` (respecting `until`, keeping `fired = false`), so
+    after downtime the reminder skips missed occurrences instead of firing in a
+    burst. When no next occurrence exists at or before `until`, the reminder is
+    marked `fired = true` (series ended) and further calls leave it fired.
+  * Tasks keep single absolute reminder timestamps reset/shifted on
+    `complete_task`/`roll_over_recurring`.
 
 ### Calendar and daily documents
 
@@ -415,8 +496,15 @@ u.docs_on_date(date: NaiveDate) -> Vec<Uuid>
 * Recurrence expansion supports Daily/Weekly/Monthly/Yearly with interval and
   inclusive `until`; monthly/yearly keep the anchor day where possible
   (`Jan 31 → Feb 28 → Mar 31 → Apr 30`; leap day stays Feb 29 in leap years).
-  Duration is preserved per occurrence. Expansion is capped at 400 occurrences
-  per event with loop guards.
+  Occurrence `k` is computed from the anchor plus `k` calendar steps.
+  Timed events expand in **local wall-clock** terms: the local naive anchor
+  date-time is stepped on the calendar and resolved back to UTC (ambiguous
+  fall-back times → earliest valid instant; nonexistent spring-forward times →
+  shifted forward minute by minute to the first valid instant). A weekly event
+  at 09:00 local therefore stays at 09:00 local across DST transitions (e.g.
+  Europe/Berlin 2026-03-29 / America/New_York 2026-03-08). All-day events keep
+  plain UTC date math. Duration is preserved per occurrence. Expansion is
+  capped at 400 occurrences per event with loop guards.
 * `ensure_daily_doc`: finds an existing doc with that `doc_type` and
   `daily_date == date`, otherwise lazily creates it titled
   `"Journal — 26 Dec 2026"` / `"Plan — 26 Dec 2026"` (`%d %b %Y`, em dash) with
@@ -448,6 +536,7 @@ pub const ALLOWED_ATTACHMENT_EXTENSIONS: &[&str] =
     &["png", "jpg", "jpeg", "webp", "gif", "pdf", "txt", "md", "csv", "json"];
 pub const MAX_ATTACHMENT_SIZE: u64 = 25 * 1024 * 1024;
 pub const MAX_ATTACHMENTS_PER_DOC: usize = 20;
+pub const MAX_ATTACHMENT_TOTAL_PER_DOC: u64 = 64 * 1024 * 1024; // import budget/doc
 
 u.add_attachment(doc_id: Uuid, src: &Path) -> Result<AttachmentRef>
 u.add_attachment_bytes(doc_id: Uuid, filename: &str, bytes: &[u8]) -> Result<AttachmentRef>
@@ -463,13 +552,19 @@ u.remove_attachment(doc_id: Uuid, stored_name: &str) -> Result<()>
 * Stored at `attachments/<doc-uuid>/<sha256[..12]>-<sanitized-name>` via atomic
   write. `AttachmentRef.mime` is inferred for known extensions. Adding the
   same content with the same original filename to the same document returns
-  the existing reference (dedupe).
+  the existing reference (dedupe); if the stored file is missing from disk the
+  dedupe branch rewrites it atomically from the supplied bytes.
 * `attachment_path` verifies the canonical path stays inside
   `attachments/` (rejecting traversal and symlink escapes) and the file
   exists; returns the non-canonical path under the universe.
-* `remove_attachment` removes the reference and deletes the stored file only
-  when no document references that `stored_name` anymore; removes the empty
-  per-doc attachment directory.
+* Attachments are **document-scoped**: `attachments/<doc-uuid>/<stored_name>`
+  belongs to that document only. `remove_attachment` deletes the stored file
+  when the same document has no remaining reference with that `stored_name`
+  (references in other documents live in their own directories and never keep
+  this file alive); the empty per-doc directory is removed.
+  `empty_trash` removes the whole `attachments/<trashed-doc-uuid>/` directory
+  once the trashed document is no longer live, even if another document has a
+  file with the same `stored_name`.
 
 ### Backups
 
@@ -480,15 +575,24 @@ restore_backup(zip_path: &Path, dest_dir: &Path) -> Result<Universe>  // free fn
 ```
 
 * `backup_now` writes `<dir>/backups/quazar-backup-YYYYMMDD-HHMMSS.zip`
-  (UTC timestamp, temp + rename) containing `universe.toml`, `docs/**` and
-  `attachments/**` only (no index, trash or backups).
+  (UTC timestamp, temp + rename) containing `universe.toml`, `docs/**`,
+  `attachments/**` and, when present, quarantined duplicate documents under
+  `quarantine/**` (no index, trash or backups directory).
 * `list_backups` parses timestamps from file names (fallback: mtime), ignores
   non-matching files.
-* `restore_backup` extracts into `dest_dir` (must not already contain
-  `universe.toml`; errors if it does), rejecting absolute paths, `..`
-  components, backslashes, NUL bytes and symlink entries; only
-  `universe.toml`, `docs/**`, `attachments/**` are extracted, other entries are
-  ignored. Returns `Universe::open(dest_dir)`.
+* `restore_backup` first validates **all** entries and limits before writing
+  anything: rejects absolute paths, `..` components, backslashes, NUL bytes and
+  symlink entries; caps archives at 200 000 entries and 4 GiB total
+  uncompressed size (declared and actual bytes); requires `universe.toml`.
+  Only `universe.toml`, `docs/**`, `attachments/**` and `quarantine/**` are
+  extracted; other entries are ignored. Extraction happens in a hidden
+  temporary sibling directory; before swapping, `staging/universe.toml` is
+  parsed as `UniverseMeta` (invalid TOML or missing required fields such as
+  `id`, `name`, `created_at` fail the restore). The staging directory is
+  renamed into `dest_dir` only after everything succeeded. `dest_dir` must not
+  contain a universe; it may be absent or an empty directory (a non-empty
+  directory is rejected). On any error `dest_dir` stays absent/empty and the
+  staging directory is cleaned up. Returns `Universe::open(dest_dir)`.
 
 ### Import / export
 
@@ -500,12 +604,43 @@ u.export_markdown_dir(&self, dest: &Path) -> Result<()>
 * Import walks `src` recursively (hidden files/dirs and symlinks skipped),
   imports `.md` files: frontmatter document or plain Note titled from frontmatter
   → first H1 → file stem. Files with an id already present or unparsable YAML
-  are skipped and counted; `warnings` explains each skip. Local images/embeds
-  with allow-listed extensions that resolve to regular files inside `src` are
-  copied via `add_attachment_bytes`; references escaping `src` are skipped
-  with a warning.
+  are skipped and counted; `warnings` explains each skip.
+  * Frontmatter attachment refs go through the **same store-side validation
+    as `add_attachment_bytes`**: safe `stored_name` (single path component),
+    `validate_filename` on both `filename` and `stored_name` (extension
+    allowlist, no traversal/control chars), 25 MB per-file limit, executable
+    (ELF) magic rejection, plus source regular-file/canonical-containment
+    checks and SHA-256 verification against `AttachmentRef::sha256`. Invalid
+    refs/files (including missing files and checksum mismatches) are dropped
+    from the document with a warning; only successfully validated and copied
+    attachments remain referenced. Per document at most `MAX_ATTACHMENTS_PER_DOC`
+    (20) refs are kept (extras dropped with a warning) and the total copied
+    attachment bytes are bounded by `MAX_ATTACHMENT_TOTAL_PER_DOC` (64 MiB;
+    refs over budget are dropped with a warning). Validated binaries are
+    written into `attachments/<doc-id>/<stored-name>` before the document is
+    stored.
+  * Local images/embeds in the Markdown body with allow-listed extensions that
+    resolve to regular files inside `src` are copied via
+    `add_attachment_bytes` (same count limit and per-document size budget);
+    references escaping `src` are skipped with a warning.
 * Export writes `universe.toml`, `docs/<slug>-<shortid>.md` (wikilinks kept
-  verbatim, flat safe file names) and `attachments/<doc-uuid>/...`.
+  verbatim, flat safe file names) and `attachments/<doc-uuid>/...` into a
+  hidden temporary sibling directory and then swaps it into `dest` (the old
+  export directory is renamed away and removed). Quarantined duplicates
+  (`docs/.duplicates/`) are not exported.
+  * **Destination safety**: before building anything, `dest` is rejected if it
+    is the universe directory itself, inside it, or one of its parents (vault
+    root, home directory, ...), compared canonically and lexically (including
+    symlinked existing ancestors). A symlink or non-directory destination is
+    rejected. An existing non-empty directory is accepted **only** if it is a
+    recognized previous QUAZAR export: top-level entries are a subset of
+    `universe.toml` (regular file, required), `docs/` (directory) and
+    `attachments/` (directory). Any other entry (e.g. `keep.txt`, `.trash`,
+    `backups`, `index.sqlite`) rejects the export without changing anything.
+    An empty existing directory or a non-existent destination is fine.
+  * Re-exporting to a recognized previous export replaces it completely:
+    renamed slugs vanish, deleted documents do not resurrect, and stale
+    attachment files are removed.
 
 ### Demo data
 
@@ -518,9 +653,12 @@ constellations Programming/Personal/Ideas, projects VLSWM + QUAZAR with linked
 tasks, a "Learn Rust" mission with stages, recurring tasks of all four
 frequencies, reminders, events around local today, journal/plan for today,
 yesterday's diary, Markdown table/checklist lists, and an attachment doc with
-a generated 64×40 PNG). Dates are relative to local today. Returns the number
-of documents created; returns `0` and does nothing when the universe already
-contains documents.
+a generated 64×40 PNG). Dates are relative to local today. Timed demo instants
+(events, task deadlines, reminders, diary timestamp) are constructed at the
+intended **local wall-clock** times via the same earliest/forward DST resolver
+as recurrence; all-day events use UTC midnight of the calendar dates. Returns
+the number of documents created; returns `0` and does nothing when the universe
+already contains documents.
 
 ## Config and password (`quazar_core::config`)
 
@@ -605,9 +743,23 @@ All user-facing error strings are English. `QuazarError` implements
   `docs_on_date`, daily docs, demo) use the system local timezone via
   `chrono::Local`. All-day events use the UTC date part of their UTC-midnight
   timestamps. Compute calendar dates with `chrono::Local::now().date_naive()`.
+* **Recurrence & DST**: timed recurrences (event starts and task `due`) are
+  computed on local naive wall-clock anchors plus calendar steps and resolved
+  back to UTC: ambiguous local times pick the earliest valid instant;
+  nonexistent spring-forward local times shift forward minute by minute to the
+  first valid instant. All-day events and `scheduled_date` use plain calendar
+  dates. Task anchors (`TaskData::due_anchor`, `TaskData::scheduled_anchor`)
+  are optional serde-default fields reconciled by `upsert_doc` on caller edits
+  and preserved by internal recurrence writes. `Recurrence::reminder_offsets`
+  is a legacy serde-compatibility field that is ignored (recurring event
+  reminder offsets are recomputed dynamically; all-day reminders use local
+  wall-clock times relative to occurrence dates).
+* **Backups & quarantine**: quarantined duplicate documents live in
+  `docs/.duplicates/`; backups include them as `quarantine/**` and restore
+  them to `<dir>/quarantine/`, while Markdown exports skip them.
 * **Recurring tasks** store `completed_at = Some(now)` even when reopened as
   `Todo` on recurrence, per the core spec; `status` decides whether a task is
-  open.
+  open. `roll_over_recurring` treats `scheduled_date == today` as not overdue.
 * **Wikilink rewrites** on rename also update links in the renamed document
   itself and mark rewritten documents with a new `updated_at`.
 * **Attachments** are per-document (`attachments/<doc-uuid>/`); reuse

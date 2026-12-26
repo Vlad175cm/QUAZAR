@@ -103,7 +103,7 @@ impl Universe {
         let mut used_fts = false;
         let mut fts_ids: Vec<Uuid> = Vec::new();
         if let Some(index) = &self.index {
-            if let Ok(ids) = index.search_ids(q) {
+            if let Ok(ids) = index.search_ids(q, filter) {
                 used_fts = true;
                 fts_ids = ids;
             }

@@ -321,7 +321,7 @@ fn stripped_fence_line(line: &str) -> Option<&str> {
     Some(&no_eol[spaces..])
 }
 
-fn opening_fence(line: &str) -> Option<(u8, usize)> {
+pub(crate) fn opening_fence(line: &str) -> Option<(u8, usize)> {
     let t = stripped_fence_line(line)?;
     let first = *t.as_bytes().first()?;
     if first != b'`' && first != b'~' {
@@ -335,7 +335,7 @@ fn opening_fence(line: &str) -> Option<(u8, usize)> {
     }
 }
 
-fn is_closing_fence(line: &str, fence_char: u8, fence_len: usize) -> bool {
+pub(crate) fn is_closing_fence(line: &str, fence_char: u8, fence_len: usize) -> bool {
     let Some(t) = stripped_fence_line(line) else {
         return false;
     };
@@ -755,6 +755,12 @@ fn has_scheme(s: &str) -> Option<&str> {
 /// and safe relative paths. Anything else (javascript:, data:, file:, ...)
 /// is rejected.
 fn sanitize_href(dest: &str) -> Option<String> {
+    // Reject control characters (ASCII C0/C1 and Unicode controls) anywhere in
+    // the destination before any trimming or scheme/path checks: browsers strip
+    // tabs/newlines inside schemes (e.g. "java\tscript:").
+    if dest.chars().any(char::is_control) {
+        return None;
+    }
     let d = dest.trim();
     if d.is_empty() {
         return None;
@@ -784,6 +790,9 @@ fn sanitize_href(dest: &str) -> Option<String> {
 /// Images are only rendered when they point to a safe relative path. External
 /// URLs, data URLs and absolute paths fall back to alt text.
 fn is_safe_relative_image(dest: &str) -> bool {
+    if dest.chars().any(char::is_control) {
+        return false;
+    }
     let d = dest.trim();
     if d.is_empty() || d.starts_with('/') || d.starts_with('\\') || d.starts_with("//") {
         return false;

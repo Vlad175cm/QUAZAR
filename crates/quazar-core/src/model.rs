@@ -293,6 +293,12 @@ pub struct Recurrence {
     /// Last date (inclusive) on which the series may occur.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<NaiveDate>,
+    /// Legacy cache kept only for serde compatibility with earlier vault
+    /// files. The core ignores it and recomputes recurring event reminder
+    /// offsets dynamically from each reminder's current `at` value; new
+    /// writes leave it empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reminder_offsets: Vec<Option<i64>>,
 }
 
 fn default_interval() -> u32 {
@@ -305,6 +311,7 @@ impl Recurrence {
             freq,
             interval: interval.max(1),
             until,
+            reminder_offsets: Vec::new(),
         }
     }
 
@@ -338,6 +345,14 @@ pub struct TaskData {
     pub parent_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recurrence: Option<Recurrence>,
+    /// Local wall-clock anchor (naive local date-time) for recurring `due`
+    /// dates. Managed by the core when completing or rolling over recurring
+    /// tasks so month-end and leap-day series never drift.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_anchor: Option<chrono::NaiveDateTime>,
+    /// Calendar-date anchor for recurring `scheduled_date` values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_anchor: Option<NaiveDate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reminders: Vec<Reminder>,
     #[serde(skip_serializing_if = "Option::is_none")]

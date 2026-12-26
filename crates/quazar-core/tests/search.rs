@@ -189,3 +189,123 @@ fn deleting_index_and_corrupt_index_are_rebuilt_from_markdown() {
     assert_eq!(reopened.docs.len(), u.docs.len());
     assert_eq!(reopened.search("rust", None).unwrap().len(), 3);
 }
+
+#[test]
+fn fts_query_splits_punctuation_into_token_runs() {
+    let (_tmp, mut u) = new_universe();
+    let dont = add_doc(
+        &mut u,
+        DocType::Note,
+        "Don't Panic",
+        "Don't panic and bring a towel.",
+        &[],
+        dt(2026, 1, 1),
+    );
+    let readme = add_doc(
+        &mut u,
+        DocType::Note,
+        "Project Docs",
+        "See readme.md for setup instructions.",
+        &[],
+        dt(2026, 1, 2),
+    );
+    let dated = add_doc(
+        &mut u,
+        DocType::Note,
+        "Deadline",
+        "Deadline is 2026-12-26.",
+        &[],
+        dt(2026, 1, 3),
+    );
+    let _other = add_doc(
+        &mut u,
+        DocType::Note,
+        "Other",
+        "Nothing relevant here at all.",
+        &[],
+        dt(2026, 1, 4),
+    );
+
+    let hits = u.search("don't", None).unwrap();
+    assert_eq!(hits.len(), 1, "hits: {hits:?}");
+    assert_eq!(hits[0].id, dont);
+
+    let hits = u.search("readme.md", None).unwrap();
+    assert_eq!(hits.len(), 1, "hits: {hits:?}");
+    assert_eq!(hits[0].id, readme);
+
+    let hits = u.search("2026-12-26", None).unwrap();
+    assert_eq!(hits.len(), 1, "hits: {hits:?}");
+    assert_eq!(hits[0].id, dated);
+
+    // Partial punctuation fragments still match as prefixes.
+    assert!(u
+        .search("readme", None)
+        .unwrap()
+        .iter()
+        .any(|h| h.id == readme));
+    assert!(u
+        .search("2026-12", None)
+        .unwrap()
+        .iter()
+        .any(|h| h.id == dated));
+    assert!(u
+        .search("Don't panic!", None)
+        .unwrap()
+        .iter()
+        .any(|h| h.id == dont));
+    // Operators are still neutralized and punctuation-only queries fall back.
+    assert!(u.search("OR (NOT) \"needle*", None).is_ok());
+    assert!(u.search("!!! ???", None).unwrap().is_empty());
+}
+
+#[test]
+fn type_filter_is_applied_before_fts_row_limit() {
+    let (_tmp, mut u) = new_universe();
+    // 205 notes with a strong (repeated) match that would fill an unfiltered
+    // top-200 FTS page all by themselves.
+    let strong = "needle ".repeat(10);
+    for i in 0..205 {
+        add_doc(
+            &mut u,
+            DocType::Note,
+            &format!("Note {i}"),
+            &strong,
+            &[],
+            dt(2026, 1, 1),
+        );
+    }
+    let mut task_ids = Vec::new();
+    for i in 0..5 {
+        let id = add_doc(
+            &mut u,
+            DocType::Task,
+            &format!("Task {i}"),
+            "single needle mention",
+            &[],
+            dt(2026, 1, 2),
+        );
+        task_ids.push(id);
+    }
+
+    let tasks = u.search("needle", Some(DocType::Task)).unwrap();
+    assert_eq!(
+        tasks.len(),
+        5,
+        "type filter was applied after the FTS limit"
+    );
+    for id in task_ids {
+        assert!(tasks.iter().any(|h| h.id == id));
+        assert_eq!(
+            tasks.iter().find(|h| h.id == id).unwrap().doc_type,
+            DocType::Task
+        );
+    }
+    // Unfiltered search still obeys the public result limit.
+    assert_eq!(u.search("needle", None).unwrap().len(), 100);
+    // A type with no matches returns empty even though other types match.
+    assert!(u
+        .search("needle", Some(DocType::Project))
+        .unwrap()
+        .is_empty());
+}

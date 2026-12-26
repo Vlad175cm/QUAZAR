@@ -268,3 +268,162 @@ fn backup_now_creates_fresh_zip_each_time_and_valid_docs() {
     entry.read_to_string(&mut buf).unwrap();
     assert!(buf.contains("format_version = 1"));
 }
+
+#[test]
+fn restore_with_valid_then_unsafe_entry_leaves_dest_untouched() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_keep, mut source) = new_universe();
+    let doc_id = source.create_doc(DocType::Note, "Doc").unwrap();
+    let meta_bytes = fs::read(source.dir.join("universe.toml")).unwrap();
+    let doc_file = source.doc_file(doc_id).unwrap();
+    let doc_bytes = fs::read(&doc_file).unwrap();
+    let doc_name = format!("docs/{}", doc_file.file_name().unwrap().to_str().unwrap());
+
+    // Safe entries come first, an unsafe entry comes last.
+    let zip_path = tmp.path().join("valid-then-evil.zip");
+    write_zip(
+        &zip_path,
+        &[
+            ("universe.toml", &meta_bytes),
+            (&doc_name, &doc_bytes),
+            ("../evil.txt", b"pwned"),
+        ],
+    );
+
+    // Absent destination stays absent.
+    let dest = tmp.path().join("dest-absent");
+    assert!(restore_backup(&zip_path, &dest).is_err());
+    assert!(!dest.exists(), "partial destination left behind");
+    assert!(!tmp.path().join("evil.txt").exists());
+    let staging_leftovers: Vec<_> = fs::read_dir(tmp.path())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".restore-tmp-"))
+        .collect();
+    assert!(staging_leftovers.is_empty(), "staging dir not cleaned");
+
+    // Existing empty destination stays empty.
+    let dest_empty = tmp.path().join("dest-empty");
+    fs::create_dir(&dest_empty).unwrap();
+    assert!(restore_backup(&zip_path, &dest_empty).is_err());
+    assert!(dest_empty.is_dir());
+    assert_eq!(fs::read_dir(&dest_empty).unwrap().count(), 0);
+    assert!(!tmp.path().join("evil.txt").exists());
+
+    // Non-empty destination is rejected without being modified.
+    fs::write(dest_empty.join("keep.txt"), b"keep").unwrap();
+    assert!(restore_backup(&zip_path, &dest_empty).is_err());
+    assert_eq!(fs::read(dest_empty.join("keep.txt")).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(&dest_empty).unwrap().count(), 1);
+}
+
+#[test]
+fn restore_rejects_invalid_universe_toml_before_swap() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Garbage TOML in universe.toml: rejected, dest stays absent.
+    let garbage_zip = tmp.path().join("garbage-meta.zip");
+    write_zip(
+        &garbage_zip,
+        &[
+            ("universe.toml", b"this is not = [valid toml"),
+            ("docs/a.md", b"# A\n"),
+        ],
+    );
+    let dest = tmp.path().join("dest-garbage");
+    assert!(restore_backup(&garbage_zip, &dest).is_err());
+    assert!(!dest.exists(), "partial destination left behind");
+    let leftovers: Vec<_> = fs::read_dir(tmp.path())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".restore-tmp-"))
+        .collect();
+    assert!(leftovers.is_empty());
+
+    // Valid TOML syntax but missing required UniverseMeta fields.
+    let missing_fields_zip = tmp.path().join("missing-fields-meta.zip");
+    write_zip(
+        &missing_fields_zip,
+        &[
+            (
+                "universe.toml",
+                b"format_version = 1\npalette = \"gargantua\"\n",
+            ),
+            ("docs/a.md", b"# A\n"),
+        ],
+    );
+    let dest2 = tmp.path().join("dest-missing-fields");
+    assert!(restore_backup(&missing_fields_zip, &dest2).is_err());
+    assert!(!dest2.exists());
+
+    // Pre-existing empty destination stays empty.
+    let dest3 = tmp.path().join("dest-empty");
+    fs::create_dir(&dest3).unwrap();
+    assert!(restore_backup(&garbage_zip, &dest3).is_err());
+    assert!(dest3.is_dir());
+    assert_eq!(fs::read_dir(&dest3).unwrap().count(), 0);
+}
+
+#[test]
+fn restore_into_existing_empty_directory_succeeds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_keep, mut source) = new_universe();
+    source.create_doc(DocType::Note, "Into empty dir").unwrap();
+    let backup = source.backup_now().unwrap();
+    let dest = tmp.path().join("precreated-empty");
+    fs::create_dir(&dest).unwrap();
+    let restored = restore_backup(&backup, &dest).unwrap();
+    assert_eq!(restored.docs.len(), 1);
+    assert_eq!(restored.docs[0].title, "Into empty dir");
+    assert!(dest.join("universe.toml").is_file());
+    // No staging directory left behind.
+    let leftovers: Vec<_> = fs::read_dir(tmp.path())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".restore-tmp-"))
+        .collect();
+    assert!(leftovers.is_empty());
+}
+
+#[test]
+fn backup_includes_quarantined_duplicates_under_quarantine_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_keep, mut u) = new_universe();
+    let id = u.create_doc(DocType::Note, "Alpha").unwrap();
+    let kept = u.doc_file(id).unwrap();
+    let duplicate = kept.parent().unwrap().join("alpha-zz-duplicate.md");
+    fs::copy(&kept, &duplicate).unwrap();
+    drop(u);
+    let u = Universe::open(duplicate.parent().unwrap().parent().unwrap()).unwrap();
+    assert!(u.docs_dir().join(".duplicates").is_dir());
+
+    let backup = u.backup_now().unwrap();
+    let names = zip_names(&backup);
+    // The quarantined duplicate is preserved under a clearly separated
+    // `quarantine/**` path and is not part of `docs/**`.
+    assert!(names
+        .iter()
+        .any(|n| n == "quarantine/.duplicate-alpha-zz-duplicate.md"));
+    assert!(names.iter().all(|n| !n.contains(".duplicates")));
+    let docs_entries: Vec<&String> = names
+        .iter()
+        .filter(|n| n.starts_with("docs/") && n.ends_with(".md"))
+        .collect();
+    assert_eq!(docs_entries.len(), 1);
+    assert!(docs_entries[0].contains("alpha-"));
+
+    // Restoring keeps the quarantine file on disk but never loads it as a
+    // document.
+    let dest = tmp.path().join("restored");
+    let restored = restore_backup(&backup, &dest).unwrap();
+    assert_eq!(restored.docs.len(), 1);
+    assert_eq!(restored.get(id).unwrap().title, "Alpha");
+    let quarantined = dest
+        .join("quarantine")
+        .join(".duplicate-alpha-zz-duplicate.md");
+    assert!(quarantined.is_file());
+    assert_eq!(
+        fs::read_to_string(quarantined).unwrap(),
+        fs::read_to_string(kept).unwrap()
+    );
+}

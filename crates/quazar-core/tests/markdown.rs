@@ -214,3 +214,43 @@ fn main() { let s = \"<tag>\"; }
     assert!(html.contains("<blockquote>"));
     assert!(html.contains("<hr>"));
 }
+
+#[test]
+fn preview_rejects_control_characters_in_destinations() {
+    // ASCII tab/newline/control characters inside destinations must never be
+    // trimmed or squeezed into an executable scheme like "javascript:".
+    let markdown = "\
+[tab](<java\tscript:alert(1)>)
+
+[entity](java&#9;script:alert(1))
+
+[ctrl](<http://example.com/\u{0001}path>)
+
+[unicode](<http://example.com/\u{0085}path>)
+
+![tab image](<java\tscript:alert(1)>)
+
+![entity image](java&#9;script:alert(1))
+
+![ctrl image](<pic\u{0007}.png>)
+
+[safe](https://example.com/ok)
+";
+    let html = render_markdown_preview(markdown);
+    assert!(
+        !html.to_ascii_lowercase().contains("script:"),
+        "control chars leaked a script scheme: {html}"
+    );
+    assert!(!html.contains("<img"), "unsafe image emitted: {html}");
+    assert!(html.contains("<span class=\"link-disabled\">tab</span>"));
+    assert!(html.contains("<span class=\"link-disabled\">ctrl</span>"));
+    assert!(html.contains("<span class=\"link-disabled\">unicode</span>"));
+    assert!(html.contains("<span class=\"image-alt\">tab image</span>"));
+    assert!(html.contains("href=\"https://example.com/ok\""));
+    // No href may contain the hostile destinations.
+    for attr in html.split("href=\"").skip(1) {
+        let value = attr.split('"').next().unwrap_or("");
+        assert!(!value.contains("java"), "bad href: {value}");
+        assert!(!value.chars().any(char::is_control));
+    }
+}

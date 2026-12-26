@@ -316,3 +316,77 @@ fn attachment_path_checks_containment_and_symlink_escapes() {
     // The file outside the vault was never touched.
     assert!(outside.is_file());
 }
+
+#[test]
+fn dedupe_restores_missing_stored_file() {
+    let (_tmp, mut u) = new_universe();
+    let doc = u.create_doc(DocType::Note, "Dedupe restore").unwrap();
+    let bytes = b"attachment bytes to restore";
+    let first = u.add_attachment_bytes(doc, "restore.txt", bytes).unwrap();
+    let path = u.attachment_path(doc, &first).unwrap();
+    assert!(path.is_file());
+
+    // Simulate a manually deleted / lost stored file.
+    fs::remove_file(&path).unwrap();
+    assert!(!path.exists());
+    assert!(u.attachment_path(doc, &first).is_none());
+
+    // Re-adding the same content + filename returns the same reference and
+    // restores the missing stored file instead of leaving it dangling.
+    let again = u.add_attachment_bytes(doc, "restore.txt", bytes).unwrap();
+    assert_eq!(again, first);
+    assert_eq!(u.get(doc).unwrap().attachments.len(), 1);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(u.attachment_path(doc, &first), Some(path));
+
+    // Same behaviour through add_attachment (file source).
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = src_dir.path().join("restore.txt");
+    fs::write(&src, bytes).unwrap();
+    fs::remove_file(
+        u.attachments_dir()
+            .join(doc.to_string())
+            .join(&first.stored_name),
+    )
+    .unwrap();
+    let from_file = u.add_attachment(doc, &src).unwrap();
+    assert_eq!(from_file, first);
+    assert!(u
+        .attachment_path(doc, &first)
+        .map(|p| p.is_file())
+        .unwrap_or(false));
+    assert_eq!(u.get(doc).unwrap().attachments.len(), 1);
+}
+
+#[test]
+fn attachments_are_doc_scoped_for_reference_counting() {
+    let (_tmp, mut u) = new_universe();
+    let doc_a = u.create_doc(DocType::Note, "Doc A").unwrap();
+    let doc_b = u.create_doc(DocType::Note, "Doc B").unwrap();
+    let bytes = b"identical content";
+
+    // Same filename + same bytes in two documents -> identical stored_name,
+    // but physically separate doc-scoped directories.
+    let att_a = u.add_attachment_bytes(doc_a, "same.txt", bytes).unwrap();
+    let att_b = u.add_attachment_bytes(doc_b, "same.txt", bytes).unwrap();
+    assert_eq!(att_a.stored_name, att_b.stored_name);
+    let path_a = u.attachment_path(doc_a, &att_a).unwrap();
+    let path_b = u.attachment_path(doc_b, &att_b).unwrap();
+    assert_ne!(path_a, path_b);
+    assert!(path_a.is_file() && path_b.is_file());
+
+    // Removing from doc A deletes doc A's file even though doc B has a ref
+    // with the same stored_name; doc B's file is untouched.
+    u.remove_attachment(doc_a, &att_a.stored_name).unwrap();
+    assert!(!path_a.exists(), "doc A orphan kept alive by doc B");
+    assert!(!u.attachments_dir().join(doc_a.to_string()).exists());
+    assert!(u.get(doc_a).unwrap().attachments.is_empty());
+    assert!(path_b.is_file());
+    assert_eq!(u.attachment_path(doc_b, &att_b), Some(path_b.clone()));
+    assert_eq!(u.get(doc_b).unwrap().attachments.len(), 1);
+
+    // Removing doc B's reference deletes its own file.
+    u.remove_attachment(doc_b, &att_b.stored_name).unwrap();
+    assert!(!path_b.exists());
+    assert!(!u.attachments_dir().join(doc_b.to_string()).exists());
+}

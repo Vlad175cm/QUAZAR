@@ -7,6 +7,6 @@ Comment=Immersive 3D personal knowledge, notes, tasks and calendar around a blac
 Exec=quazar
 Icon=quazar
 Terminal=false
-Categories=Office;Utility;
+Categories=Office;
 StartupNotify=true
 StartupWMClass=quazar

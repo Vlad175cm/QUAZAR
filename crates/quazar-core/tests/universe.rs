@@ -184,3 +184,53 @@ fn get_mut_is_in_memory_only() {
     let reopened = reopen(&u);
     assert_eq!(reopened.get(id).unwrap().body, "");
 }
+
+#[test]
+fn duplicate_id_files_are_quarantined_and_cannot_resurrect() {
+    let (_tmp, mut u) = new_universe();
+    let id = u.create_doc(DocType::Note, "Alpha").unwrap();
+    let kept_file = u.doc_file(id).unwrap();
+    let original = fs::read_to_string(&kept_file).unwrap();
+    // Simulate an external duplicate file with the same id and stale content.
+    // Its name sorts after the kept file (`alpha-<hex>.md`).
+    let duplicate = kept_file.parent().unwrap().join("alpha-zz-duplicate.md");
+    fs::write(&duplicate, &original).unwrap();
+    assert!(duplicate.is_file());
+
+    // Opening keeps the first file and quarantines the later duplicate.
+    let mut reopened = reopen(&u);
+    assert_eq!(reopened.docs.len(), 1);
+    assert_eq!(reopened.get(id).unwrap().title, "Alpha");
+    assert!(!duplicate.exists(), "duplicate left in docs root");
+    let quarantine = reopened.docs_dir().join(".duplicates");
+    let quarantined: Vec<_> = fs::read_dir(&quarantine)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(quarantined.len(), 1);
+    assert!(quarantined[0].starts_with(".duplicate-"));
+    assert!(quarantined[0].contains("alpha-zz-duplicate.md"));
+
+    // Edit and rename the kept document: the file gets a new slug that sorts
+    // after the old duplicate name.
+    let mut doc = reopened.get(id).unwrap().clone();
+    doc.body = "Edited kept content".into();
+    reopened.upsert_doc(doc).unwrap();
+    reopened.rename_doc(id, "Zeta").unwrap();
+    assert!(!kept_file.exists());
+
+    // Reopening loads the edited, renamed kept document -- the stale
+    // duplicate does not come back.
+    let again = Universe::open(&reopened.dir).unwrap();
+    assert_eq!(again.docs.len(), 1);
+    let loaded = again.get(id).unwrap();
+    assert_eq!(loaded.title, "Zeta");
+    assert_eq!(loaded.body, "Edited kept content");
+    // Quarantine file is still there but ignored.
+    assert!(again.docs_dir().join(".duplicates").is_dir());
+    // Third open is stable as well.
+    let third = Universe::open(&again.dir).unwrap();
+    assert_eq!(third.docs.len(), 1);
+    assert_eq!(third.get(id).unwrap().title, "Zeta");
+}
