@@ -1,0 +1,42 @@
+# QUAZAR asset: beacon
+# Constellation / mission marker: a slim floating two-tone crystal obelisk
+# (cyan base, gold spire) with a glowing waist band, a thin gold halo ring,
+# a tilted cyan inner ring and a small jewel shard on the halo.
+# Sculta Z-up; crystal axis on Z, height 1.2 (z = -0.60 .. +0.60).
+# Halo radius 0.44 (outer width ~0.93). Export with --scene.
+#
+# Regenerate:
+#   sculta eval --strict --scene --out beacon.glb \
+#     --render preview_beacon.png --view iso --size 640 beacon.sculta
+
+# Hexagonal bipyramid crystal: lower half (cyan) + upper half (gold).
+crystal_lower = cone(0.0, 0.15, 0.65, segs=6, z0=-0.60)
+  | mat("crystal_cyan", color=(0.42, 0.82, 1.0), metallic=0.30, roughness=0.22, emissive=(0.30, 0.72, 1.0), emissive_strength=2.2)
+
+crystal_upper = cone(0.15, 0.0, 0.55, segs=6, z0=0.05)
+  | mat("crystal_gold", color=(0.98, 0.78, 0.38), metallic=0.35, roughness=0.22, emissive=(1.0, 0.72, 0.28), emissive_strength=2.4)
+
+# Luminous waist band where the two crystal halves meet.
+crystal_band = torus(0.172, 0.022, segs=32, rings=8)
+  | move(0, 0, 0.05)
+  | smooth(45)
+  | mat("waist_glow", color=(1.0, 0.96, 0.84), metallic=0.1, roughness=0.3, emissive=(1.0, 0.92, 0.74), emissive_strength=3.0)
+
+# Thin horizontal halo ring around the crystal.
+halo_gold = torus(0.44, 0.026, segs=48, rings=8)
+  | move(0, 0, 0.05)
+  | smooth(45)
+  | mat("halo_gold", color=(1.0, 0.85, 0.55), metallic=0.2, roughness=0.3, emissive=(1.0, 0.76, 0.40), emissive_strength=2.0)
+
+# Smaller cyan ring tilted 24 deg around X for orbital depth.
+halo_cyan = torus(0.31, 0.016, segs=40, rings=6)
+  | rot(24, 0, 0)
+  | move(0, 0, 0.05)
+  | smooth(45)
+  | mat("halo_cyan", color=(0.48, 0.86, 1.0), metallic=0.2, roughness=0.3, emissive=(0.34, 0.78, 1.0), emissive_strength=2.2)
+
+# Small jewel shard set on the gold halo ring.
+shard = icosphere(0.05, subdiv=2)
+  | move(0.311, 0.311, 0.05)
+  | smooth(40)
+  | mat("shard_glow", color=(1.0, 0.95, 0.82), metallic=0.1, roughness=0.3, emissive=(1.0, 0.90, 0.68), emissive_strength=3.0)

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=QUAZAR
+GenericName=Personal Knowledge Universe
+Comment=Immersive 3D personal knowledge, notes, tasks and calendar around a black hole
+Exec=quazar
+Icon=quazar
+Terminal=false
+Categories=Office;Utility;
+StartupNotify=true
+StartupWMClass=quazar
