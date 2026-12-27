@@ -19,7 +19,7 @@ All notable changes to QUAZAR are documented here. The format follows [Keep a Ch
 - **`Alt+H` toggles the whole HUD** (logo, QUAZAR title/subtitle, clock/date, key hints, planet emblem) for distraction-free space views; windows, radial menu, tooltips, toasts and F3 diagnostics remain. The state is runtime-only and not persisted.
 - **`Ctrl+H` is now an alias of `F1`**: both toggle the Hotkeys/Controls panel from anywhere except the lock screen (the panel lists the new `Alt+H` / `Ctrl+H` keys and updated editor behavior).
 - **Settings → About** reduced to four minimal lines: name, `Version 0.3.0 — Pixel Edition`, `Rust + macroquad · 2D pixel renderer`, `Fully offline · local data only` — no paragraphs, paths, credits or shortcut lists.
-- Workspace version bumped to **0.3.0**; final screenshots refreshed in `docs/screenshots/` (including a new About tab screenshot).
+- Workspace version bumped to **0.3.0**; final screenshots refreshed in `screenshots/` (including a new About tab screenshot).
 
 ### Verified
 
@@ -44,7 +44,7 @@ Complete visual and rendering redesign: the 3D/eframe/egui/wgpu client and all S
 - **New reproducible asset pipeline**: `scripts/generate_pixel_assets.py` (sprites/icons/app icon), `scripts/generate_pixel_audio.py` (music/SFX), `scripts/verify_pixel_assets.py` (606 checks), `scripts/build_assets.sh`.
 - **CLI/QA tools**: `--fullscreen`, `--windowed`, `--no-audio`, `--demo`, `--scenario <name>`, `--screenshot <path>`, `--screenshot-delay <secs>`, `--version`, `--help`.
 - **Verified with real injected input**: clicking the singularity opens the radial menu and sets `hint_seen`; New Note → submenu → Note creates a Markdown document and opens the editor; clicking the title/body fields and typing via uinput saves real edits; preview checkbox/Ctrl+E, task quick-add, Settings tab clicks, search/Ctrl+F, F1/F3/F11, Ctrl+L lock, wrong/right password (shake/denied → unlock), window close via Mod+Q exits 0 with no leftover process, and a second instance exits without opening a window.
-- **Polish from visual QA**: label auto-fit helper for buttons/octagons/tabs (no truncated labels such as NEW PROJECT, NEW MISSION, OPEN JOURNAL), 2D Day next/prev with Today/Tomorrow badges, proper body-text word spacing in source/preview, collision-free Help columns, lock-card hint wrapped inside the card, 18 final screenshots in `docs/screenshots/`.
+- **Polish from visual QA**: label auto-fit helper for buttons/octagons/tabs (no truncated labels such as NEW PROJECT, NEW MISSION, OPEN JOURNAL), 2D Day next/prev with Today/Tomorrow badges, proper body-text word spacing in source/preview, collision-free Help columns, lock-card hint wrapped inside the card, 18 final screenshots in `screenshots/`.
 - **Final checks**: 196 workspace tests (116 core + 80 pixel client), fmt/clippy clean, release build 0.2.0, 60 FPS reported by F3 diagnostics (frame 16.6 ms, logical 720×450, scale ×2, window 1440×900).
 
 ### Removed
@@ -87,7 +87,7 @@ First complete local release: an immersive 3D personal knowledge universe for Li
 - Automatic daily backups at startup when the newest snapshot is older than 24 hours, with 7 newest daily + up to 4 older weekly keepers and safe pruning; manual backups in Settings and Universes; Toggle “Daily automatic backups”.
 - 76 app tests (pure layout/date/backup-rotation/format/editor/calendar/settings helpers, image decoding, failure paths), Clippy `-D warnings` clean; 192 workspace tests total; release binary at 60 FPS / scale 1.00 at 1440×900 on the target Intel HD 6000.
 - Hardened after independent UI review: UTF-8-safe hex colors, inclusive all-day event semantics (single-day allowed), stale metadata clearing on document type change, AST-offset checklist toggling, lock/Day/type-change/deletion flows aborting on save failures instead of losing drafts, atomic password-setting rollback on save error, persisted idle-lock timeout, JPEG/GIF/WebP previews, sensitive UI field cleanup, and F3 persistence.
-- 16 release screenshots in `docs/screenshots/` (first launch, home, radial menu, editor source/preview/task metadata, search, calendar, day, missions, projects, universes, settings, security, shortcuts, lock screen).
+- 16 release screenshots in `screenshots/` (first launch, home, radial menu, editor source/preview/task metadata, search, calendar, day, missions, projects, universes, settings, security, shortcuts, lock screen).
 - Local documentation (English): README, architecture, data format, shortcuts, plan/questionnaire, API reference, third-party notices, changelog.
 
 ### Security

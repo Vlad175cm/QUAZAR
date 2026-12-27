@@ -43,41 +43,41 @@ QUAZAR превращает заметки, дневники, задачи, ка
 
 | Первый запуск — только пиксельная сингулярность | Пиксельный космос с HUD |
 |---|---|
-| ![Первый запуск](docs/screenshots/01-first-launch.jpg) | ![Главный экран](docs/screenshots/02-home.jpg) |
+| ![Первый запуск](screenshots/01-first-launch.jpg) | ![Главный экран](screenshots/02-home.jpg) |
 
 | Радиальное меню из 8 кнопок вокруг чёрной дыры | Подменю New Note (8 типов документов) |
 |---|---|
-| ![Радиальное меню](docs/screenshots/03-radial-menu.jpg) | ![Меню New Note](docs/screenshots/04-new-menu.jpg) |
+| ![Радиальное меню](screenshots/03-radial-menu.jpg) | ![Меню New Note](screenshots/04-new-menu.jpg) |
 
 | Пиксельный редактор Markdown (исходник) | Отрендеренный предпросмотр Markdown |
 |---|---|
-| ![Редактор, исходник](docs/screenshots/05-editor-source.jpg) | ![Предпросмотр](docs/screenshots/06-editor-preview.jpg) |
+| ![Редактор, исходник](screenshots/05-editor-source.jpg) | ![Предпросмотр](screenshots/06-editor-preview.jpg) |
 
 | Детали задачи: даты, повторение, напоминания | Палитра поиска FTS5 |
 |---|---|
-| ![Редактор задачи](docs/screenshots/07-editor-task.jpg) | ![Поиск](docs/screenshots/08-search.jpg) |
+| ![Редактор задачи](screenshots/07-editor-task.jpg) | ![Поиск](screenshots/08-search.jpg) |
 
 | Календарь | День (Day) над Temporal Space |
 |---|---|
-| ![Календарь](docs/screenshots/09-calendar.jpg) | ![День](docs/screenshots/10-day.jpg) |
+| ![Календарь](screenshots/09-calendar.jpg) | ![День](screenshots/10-day.jpg) |
 
 | Задачи: Overdue / Today / Upcoming | Миссии с полосами прогресса |
 |---|---|
-| ![Задачи](docs/screenshots/11-tasks.jpg) | ![Миссии](docs/screenshots/12-missions.jpg) |
+| ![Задачи](screenshots/11-tasks.jpg) | ![Миссии](screenshots/12-missions.jpg) |
 
 | Планетные системы (проекты) | Вселенные |
 |---|---|
-| ![Проекты](docs/screenshots/13-projects.jpg) | ![Вселенные](docs/screenshots/14-universes.jpg) |
+| ![Проекты](screenshots/13-projects.jpg) | ![Вселенные](screenshots/14-universes.jpg) |
 
 | Настройки | Безопасность и блокировка |
 |---|---|
-| ![Настройки](docs/screenshots/15-settings.jpg) | ![Безопасность](docs/screenshots/16-settings-security.jpg) |
+| ![Настройки](screenshots/15-settings.jpg) | ![Безопасность](screenshots/16-settings-security.jpg) |
 
 | Панель горячих клавиш (`F1` / `Ctrl+H`) | Настройки → About — четыре минималистичные строки |
 |---|---|
-| ![Справка](docs/screenshots/17-help.jpg) | ![About](docs/screenshots/19-about.jpg) |
+| ![Справка](screenshots/17-help.jpg) | ![About](screenshots/19-about.jpg) |
 
-<p align="center"><img src="docs/screenshots/18-lock-screen.jpg" alt="Пиксельный экран блокировки" width="720"></p>
+<p align="center"><img src="screenshots/18-lock-screen.jpg" alt="Пиксельный экран блокировки" width="720"></p>
 
 ---
 
@@ -199,7 +199,7 @@ mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
 
 ## Управление
 
-Полная справка: [`docs/SHORTCUTS.md`](docs/SHORTCUTS.md) и панель Hotkeys в приложении (`Ctrl+H` или `F1`).
+Полная справка: панель Hotkeys в приложении (`Ctrl+H` или `F1`).
 
 - **Клик по сингулярности** → радиальное меню вокруг чёрной дыры. `Esc` или клик снаружи сначала закрывает подменю, затем меню.
 - **WASD / стрелки** двигают камеру (удерживайте `Shift`, чтобы быстрее) · **перетаскивание** пустого пространства панорамирует · **колесо мыши** зумит квантованными шагами с привязкой к курсору · **Home** возвращает к чёрной дыре.
@@ -229,7 +229,6 @@ QUAZAR остаётся **file-first и офлайн** — пиксельный 
 - **Пароль блокировки защищает интерфейс, а не диск.** Пароль хранится как Argon2id PHC-хэш; файлы vault остаются обычным Markdown, читаемым вне QUAZAR. Для конфиденциальности на диске используйте права ОС и полнодисковое шифрование.
 - **Логи** никогда не содержат заголовки и тела документов, URL заметок и хэши паролей.
 
-Подробнее: [`docs/DATA_FORMAT.md`](docs/DATA_FORMAT.md).
 
 ---
 
@@ -274,13 +273,13 @@ QUAZAR/
 │   ├── verify_pixel_assets.py     606 проверок ассетов
 │   ├── build_assets.sh            перегенерировать + проверить все ассеты
 │   └── generate_notices.py        обновить THIRD_PARTY_NOTICES.md
-├── docs/                          архитектура, формат данных, горячие клавиши, планы, скриншоты
+├── screenshots/                   галерея README (19 JPEG 1440×900)
 ├── .github/workflows/ci.yml       CI GitHub Actions: fmt, clippy, тесты
 ├── Makefile, quazar.desktop       установка / удаление + desktop-файл
 └── README.md, README.ru.md, CHANGELOG.md, THIRD_PARTY_NOTICES.md
 ```
 
-Архитектура: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). API ядра: [`crates/quazar-core/API.md`](crates/quazar-core/API.md). Планы и ответы по требованиям: [`docs/plans/`](docs/plans/). Решения по пиксельному редизайну: [`docs/plans/2026-12-27-pixel-redesign.md`](docs/plans/2026-12-27-pixel-redesign.md).
+API ядра: [`crates/quazar-core/API.md`](crates/quazar-core/API.md).
 
 ---
 

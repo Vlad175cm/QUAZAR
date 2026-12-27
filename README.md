@@ -43,41 +43,41 @@ Screenshots are captured from the release build at 1440×900 (720×450 logical p
 
 | First launch — only the pixel singularity | Pixel cosmos with HUD |
 |---|---|
-| ![First launch](docs/screenshots/01-first-launch.jpg) | ![Home](docs/screenshots/02-home.jpg) |
+| ![First launch](screenshots/01-first-launch.jpg) | ![Home](screenshots/02-home.jpg) |
 
 | 8-button radial menu around the black hole | New Note submenu (8 document types) |
 |---|---|
-| ![Radial menu](docs/screenshots/03-radial-menu.jpg) | ![New menu](docs/screenshots/04-new-menu.jpg) |
+| ![Radial menu](screenshots/03-radial-menu.jpg) | ![New menu](screenshots/04-new-menu.jpg) |
 
 | Pixel Markdown editor (source) | Rendered Markdown preview |
 |---|---|
-| ![Editor source](docs/screenshots/05-editor-source.jpg) | ![Editor preview](docs/screenshots/06-editor-preview.jpg) |
+| ![Editor source](screenshots/05-editor-source.jpg) | ![Editor preview](screenshots/06-editor-preview.jpg) |
 
 | Task details: dates, recurrence, reminders | FTS5 search palette |
 |---|---|
-| ![Editor task](docs/screenshots/07-editor-task.jpg) | ![Search](docs/screenshots/08-search.jpg) |
+| ![Editor task](screenshots/07-editor-task.jpg) | ![Search](screenshots/08-search.jpg) |
 
 | Calendar | Day view over Temporal Space |
 |---|---|
-| ![Calendar](docs/screenshots/09-calendar.jpg) | ![Day](docs/screenshots/10-day.jpg) |
+| ![Calendar](screenshots/09-calendar.jpg) | ![Day](screenshots/10-day.jpg) |
 
 | Tasks grouped Overdue / Today / Upcoming | Missions with progress bars |
 |---|---|
-| ![Tasks](docs/screenshots/11-tasks.jpg) | ![Missions](docs/screenshots/12-missions.jpg) |
+| ![Tasks](screenshots/11-tasks.jpg) | ![Missions](screenshots/12-missions.jpg) |
 
 | Planetary Systems (projects) | Universes |
 |---|---|
-| ![Projects](docs/screenshots/13-projects.jpg) | ![Universes](docs/screenshots/14-universes.jpg) |
+| ![Projects](screenshots/13-projects.jpg) | ![Universes](screenshots/14-universes.jpg) |
 
 | Settings | Security & lock |
 |---|---|
-| ![Settings](docs/screenshots/15-settings.jpg) | ![Security](docs/screenshots/16-settings-security.jpg) |
+| ![Settings](screenshots/15-settings.jpg) | ![Security](screenshots/16-settings-security.jpg) |
 
 | Hotkeys panel (`F1` / `Ctrl+H`) | Settings → About — four minimal lines |
 |---|---|
-| ![Help](docs/screenshots/17-help.jpg) | ![About](docs/screenshots/19-about.jpg) |
+| ![Help](screenshots/17-help.jpg) | ![About](screenshots/19-about.jpg) |
 
-<p align="center"><img src="docs/screenshots/18-lock-screen.jpg" alt="Pixel lock screen" width="720"></p>
+<p align="center"><img src="screenshots/18-lock-screen.jpg" alt="Pixel lock screen" width="720"></p>
 
 ---
 
@@ -199,7 +199,7 @@ Only one instance runs at a time (a lock file lives in `$XDG_RUNTIME_DIR/quazar.
 
 ## Controls
 
-Full reference: [`docs/SHORTCUTS.md`](docs/SHORTCUTS.md) and the in-app Hotkeys panel (`Ctrl+H` or `F1`).
+Full reference: the in-app Hotkeys panel (`Ctrl+H` or `F1`).
 
 - **Click the singularity** → radial menu around the black hole. `Esc` or click outside closes the submenu first, then the menu.
 - **WASD / arrows** move the camera (hold `Shift` to go faster) · **drag** empty space to pan · **mouse wheel** zooms in quantized steps anchored at the cursor · **Home** flies back to the black hole.
@@ -229,7 +229,6 @@ QUAZAR remains **file-first and offline** — the pixel client still uses the sa
 - **The password lock protects the interface, not the disk.** The password is stored as an Argon2id PHC hash; vault files remain plain Markdown readable outside QUAZAR. Use OS permissions and full-disk encryption for at-rest confidentiality.
 - **Logs** never contain document titles, bodies, note URLs or password hashes.
 
-More details: [`docs/DATA_FORMAT.md`](docs/DATA_FORMAT.md).
 
 ---
 
@@ -274,13 +273,13 @@ QUAZAR/
 │   ├── verify_pixel_assets.py     606 asset checks
 │   ├── build_assets.sh            regenerate + verify all assets
 │   └── generate_notices.py        refresh THIRD_PARTY_NOTICES.md
-├── docs/                          architecture, data format, shortcuts, plans, screenshots
+├── screenshots/                   README gallery (19 JPEG 1440×900)
 ├── .github/workflows/ci.yml       GitHub Actions CI: fmt, clippy, tests
 ├── Makefile, quazar.desktop       install / uninstall + desktop entry
 └── README.md, README.ru.md, CHANGELOG.md, THIRD_PARTY_NOTICES.md
 ```
 
-Architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Core API: [`crates/quazar-core/API.md`](crates/quazar-core/API.md). Plans & requirements answers: [`docs/plans/`](docs/plans/). Pixel redesign decisions: [`docs/plans/2026-12-27-pixel-redesign.md`](docs/plans/2026-12-27-pixel-redesign.md).
+Core API: [`crates/quazar-core/API.md`](crates/quazar-core/API.md).
 
 ---
 
