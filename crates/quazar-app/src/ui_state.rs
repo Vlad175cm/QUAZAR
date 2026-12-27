@@ -1,8 +1,8 @@
 //! Tiny UI-only state persisted at `<state_dir>/ui_state.json`:
 //! first-use hint, last seen year and the last camera pose.
 //!
-//! Also hosts the pure lock/idle helpers so they can be unit-tested without an
-//! egui context.
+//! Also hosts the pure lock/idle helpers so they can be unit-tested without a
+//! window context.
 
 use std::path::PathBuf;
 
@@ -19,9 +19,8 @@ pub struct UiState {
     pub hint_seen: bool,
     /// Last local year seen at startup (used for the new-year burst).
     pub year_last_seen: Option<i32>,
-    /// `[target.x, target.y, target.z, yaw, pitch, distance]` (FOV comes from config).
-    /// Stored as six floats: the brief's `[f32; 5]` sketch listed six components.
-    pub camera: Option<[f32; 6]>,
+    /// `[center.x, center.y, zoom]` of the 2D camera.
+    pub camera: Option<[f32; 3]>,
 }
 
 impl UiState {
@@ -56,34 +55,14 @@ impl UiState {
         Ok(())
     }
 
-    /// Decode the stored camera pose with the given vertical FOV (degrees).
-    pub fn camera_pose(&self, fov_y: f32) -> Option<CameraPose> {
-        let c = self.camera?;
-        if !c.iter().all(|v| v.is_finite()) {
-            return None;
-        }
-        Some(
-            CameraPose {
-                target: glam::Vec3::new(c[0], c[1], c[2]),
-                yaw: c[3],
-                pitch: c[4],
-                distance: c[5],
-                fov_y,
-            }
-            .clamped(),
-        )
+    /// Decode the stored camera pose; non-finite values are rejected.
+    pub fn camera_pose(&self) -> Option<CameraPose> {
+        self.camera.and_then(CameraPose::from_array)
     }
 
-    /// Store a camera pose (FOV is intentionally not persisted; config owns it).
+    /// Store a camera pose.
     pub fn set_camera_pose(&mut self, pose: &CameraPose) {
-        self.camera = Some([
-            pose.target.x,
-            pose.target.y,
-            pose.target.z,
-            pose.yaw,
-            pose.pitch,
-            pose.distance,
-        ]);
+        self.camera = Some(pose.to_array());
     }
 }
 
@@ -112,31 +91,27 @@ pub fn is_new_year(prev: Option<i32>, current: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use macroquad::prelude::Vec2;
 
     #[test]
     fn ui_state_roundtrip_and_corrupt_fallback() {
-        let dir = std::env::temp_dir().join(format!("quazar-ui-state-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("quazar-px-ui-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         let paths = Paths::from_root(&dir);
         let mut state = UiState {
             hint_seen: true,
             year_last_seen: Some(2026),
             camera: None,
         };
-        let pose = CameraPose {
-            target: glam::Vec3::new(1.0, 2.0, 3.0),
-            yaw: 0.4,
-            pitch: 0.2,
-            distance: 14.0,
-            fov_y: 50.0,
-        };
+        let pose = CameraPose::new(Vec2::new(12.0, -34.0), 1.25);
         state.set_camera_pose(&pose);
         state.save(&paths).unwrap();
         let loaded = UiState::load(&paths);
         assert_eq!(loaded, state);
-        let decoded = loaded.camera_pose(50.0).unwrap();
-        assert!((decoded.distance - 14.0).abs() < 1e-4);
-        assert!((decoded.yaw - 0.4).abs() < 1e-6);
-        assert_eq!(decoded.fov_y, 50.0);
+        let decoded = loaded.camera_pose().unwrap();
+        assert!((decoded.center.x - 12.0).abs() < 1e-4);
+        assert!((decoded.center.y + 34.0).abs() < 1e-4);
+        assert!((decoded.zoom - 1.25).abs() < 1e-4);
 
         std::fs::write(UiState::path(&paths), "{ not json").unwrap();
         assert_eq!(UiState::load(&paths), UiState::default());
@@ -150,7 +125,6 @@ mod tests {
         assert!(initial_locked(true, true));
         assert!(!initial_locked(true, false));
 
-        // Idle lock requires a password, unlocked session and timeout > 0.
         assert!(!should_idle_lock(15, false, false, 10_000.0));
         assert!(!should_idle_lock(0, true, false, 10_000.0));
         assert!(!should_idle_lock(15, true, true, 10_000.0));

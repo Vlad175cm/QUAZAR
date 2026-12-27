@@ -1,271 +1,299 @@
-# QUAZAR — offline assets
+# QUAZAR Pixel Edition — assets
 
-Everything in `assets/` is original, generated offline by the scripts in
-`scripts/` (no external samples, no third-party art, no network). All files are
-reproducible from source with fixed seeds.
+Everything in `assets/sprites/`, `assets/icons/` and `assets/audio/` is **original, procedurally
+generated** pixel art / chiptune audio, produced by the Python scripts in `scripts/` from code,
+palette ramps and hand-authored pixel matrices. No external or copyrighted art, sprites, icons,
+samples or loops were used. The concept art
+(`~/Downloads/7317B7C0-B0DD-4DF6-9E8D-C4E2621B4103.png`) was used only as a visual reference for
+palette, mood and composition.
 
-```
-assets/
-  models/   6 Sculta sources (.sculta) + glTF binaries (.glb) + iso previews (preview_*.png)
-  icons/    quazar-512.png, quazar-256.png, quazar-128.png, quazar.svg
-  audio/    2 seamless stereo ambient loops + 10 mono SFX (WAV, 44.1 kHz, 16-bit)
-scripts/
-  build_models.sh    re-export all models with `sculta eval --strict --scene`
-  generate_audio.py  synthesise all ambients + SFX (numpy + stdlib wave)
-  render_icon.py     ray-traced black-hole icon renderer (numpy + PIL)
-  verify_assets.py   dependency-free verification of every asset (formats, checks, stats)
-  build_all.sh       run everything in order
-```
+Fonts in `assets/fonts/` are third-party SIL Open Font License 1.1 files (see [Fonts](#fonts)).
 
----
+| Folder | Contents | Size |
+|---|---|---|
+| `assets/sprites/` | 13 PNG sprites (hero black hole, planets, comet, asteroids, nebulae, sparkle, logo, cursor) | 88 KB |
+| `assets/icons/` | 43 UI glyph icons (16×16 PNG) + 3 application icons (`quazar-512/256/128.png`) | 200 KB |
+| `assets/audio/` | 2 seamless stereo music loops + 13 mono SFX (WAV, 44.1 kHz, 16-bit PCM) | 14.9 MB |
+| `assets/fonts/` | Press Start 2P, Silkscreen (Regular/Bold), Pixelify Sans + OFL texts (pre-existing, untouched) | 284 KB |
 
-## 1. 3D models (`assets/models/`)
-
-Each model is a multi-part Sculta scene (`--scene` export). Every part passes
-`--strict` with `WT=ok NM=0` and no warnings. Materials are glTF 2.0
-metallic–roughness PBR (flat `baseColorFactor`, no textures); emissive parts
-additionally use `emissiveFactor` + `KHR_materials_emissive_strength`.
-Round parts carry smooth normals (`smooth(...)`), crystals are flat-faceted.
-
-### Coordinate convention (important)
-
-* Sculta sources are **Z-up** (metres, 1 unit = 1 m).
-* Sculta's GLB exporter converts to **glTF Y-up**: `(x, y, z)_sculta → (x, z, −y)_gltf`.
-  `+X` stays `+X`; Sculta `+Z` becomes glTF `+Y`; Sculta `+Y` becomes glTF `−Z`.
-* All tables below give sizes in **Sculta space** (Z-up) and, where relevant,
-  the axis in the exported GLB.
-
-| File | Sculta source | GLB | Preview | Parts | Tris | Size |
-|---|---|---|---|---|---|---|
-| `planet_terran.glb` | `planet_terran.sculta` | 117 KB | `preview_planet_terran.png` | 8 | 6 216 | 2.0 units ⌀ |
-| `planet_ringed.glb` | `planet_ringed.sculta` | 295 KB | `preview_planet_ringed.png` | 12 | 7 600 | ~4.2 span |
-| `comet.glb` | `comet.sculta` | 65 KB | `preview_comet.png` | 9 | 2 794 | ~2.05 length |
-| `beacon.glb` | `beacon.sculta` | 96 KB | `preview_beacon.png` | 6 | 2 100 | 1.2 height |
-| `portal_station.glb` | `portal_station.sculta` | 224 KB | `preview_portal_station.png` | 15 | 5 624 | ~4.02 ⌀ × 1.16 |
-| `quazar_emblem.glb` | `quazar_emblem.sculta` | 201 KB | `preview_quazar_emblem.png` | 5 | 7 568 | 4.76 ⌀ |
-
-Previews (`preview_*.png`, 640×640) are Sculta studio renders on a white
-background — they are only for inspection; the app renders the GLBs itself.
-
-### `planet_terran.glb` — ocean world (project planet)
-
-* **Scale / orientation:** radius **1.0** (diameter 2.0), centred at the origin.
-  In Sculta: poles on `±Z`; in the GLB: poles on `±Y` (natural spin axis).
-* **Parts:** `ocean`, `land_verdant`, `land_ochre`, `land_jade`, `land_moss`,
-  `land_clay`, `ice_n`, `ice_s`.
-* **Materials (7):** `ocean_deep` (teal-blue, metal 0.35 / rough 0.28),
-  `land_verdant`, `land_ochre`, `land_jade`, `land_moss`, `land_clay`,
-  `ice_cap`.
-* **Design:** ocean sphere (r = 1.0) + 5 stylized raised continents (flattened
-  ellipsoids whose rims sit inside the ocean sphere, so only smooth lenses
-  rise ~0.04 above the surface; no booleans) + 2 polar ice caps.
-* **Suggested use:** scale to taste; slow spin around local `Y`.
-
-### `planet_ringed.glb` — gas giant (project planet)
-
-* **Scale / orientation:** body radius **1.0**, centred at origin; poles on
-  Sculta `±Z` → GLB `±Y`. Ring system lies in the Sculta XY plane, tilted
-  **22° around X** (same rotation in GLB). Outer radius ≈ 2.02, total span
-  ≈ 4.2 units.
-* **Parts (12):** `body`, `band_north_cream`, `band_north_rust`,
-  `band_upper_cream`, `band_equator_amber`, `band_south_rust`,
-  `band_south_cream`, `band_south_dusk`, `ring_outer`, `ring_inner`,
-  `moon_inner`, `moon_outer`.
-* **Materials (9):** `gas_giant` (warm brown-amber), `band_cream`,
-  `band_rust`, `band_amber`, `band_dusk`, `ring_gold` (pale gold, slight
-  emissive 0.25), `ring_ice` (pale cream-blue, emissive 0.25), `moon_ice`,
-  `moon_dust`.
-* **Design:** seven thin raised cloud bands (tori half-buried in the sphere),
-  main ring torus R = 1.55 / tube r = 0.07 flattened to 42 % thickness, inner
-  ring R = 1.38 / r = 0.055, one inner shepherd moon (r = 0.075) and one
-  outer moon (r = 0.11), both sitting in the tilted ring plane.
-
-### `comet.glb` — event comet
-
-* **Orientation:** nucleus sits near the origin, **tail extends along `+X`**
-  in both Sculta and GLB space. Sculta span x = −0.40 … +1.65 (length ≈ 2.05).
-* **Scale:** head/coma radius **0.35**, nucleus sphere r = 0.20, tail tip at
-  x = +1.65.
-* **Parts (9):** `head_core` (white-hot nucleus), `head_coma` (icy cyan),
-  `tail_core`, `tail_ion_1..4`, `tail_veil_1..2` (swept-back tapered cone
-  streamers).
-* **Materials (6):** `comet_nucleus` (emissive 3.2), `comet_coma` (1.8),
-  `tail_core` (2.4), `tail_ion` (2.0), `tail_ice` (2.1), `tail_veil` (1.7).
-* **Suggested use:** point `+X` away from the orbit motion (i.e. rotate the
-  node so the tail trails the comet); add an additive glow sprite if desired.
-
-### `beacon.glb` — constellation / mission marker
-
-* **Orientation / scale:** slim hexagonal bipyramid crystal on the vertical
-  axis, **height 1.2** (Sculta z = −0.60 … +0.60 → GLB y = −0.60 … +0.60),
-  max crystal radius 0.15, halo ring radius 0.44 (outer width ≈ 0.93).
-  Floating: centred on the origin, no base.
-* **Parts (6):** `crystal_lower` (cyan half), `crystal_upper` (gold spire),
-  `crystal_band` (luminous waist ring), `halo_gold` (thin horizontal halo
-  torus, z = 0.05), `halo_cyan` (smaller inner ring tilted 24° around X),
-  `shard` (tiny jewel on the gold halo).
-* **Materials (6):** `crystal_cyan` (emissive 2.2), `crystal_gold` (2.4),
-  `waist_glow` (3.0), `halo_gold` (2.0), `halo_cyan` (2.2), `shard_glow` (3.0).
-* **Suggested use:** hover/bob along local `Y`, optional slow spin around `Y`
-  (the tilted `halo_cyan` ring then reads as orbital motion).
-
-### `portal_station.glb` — universe portal / relay station emblem
-
-* **Orientation / scale:** portal ring lies in the Sculta XY plane with the
-  portal axis on `Z`; in the GLB the ring lies in the `XZ` plane with the
-  portal axis on `Y`. Outer ring **R = 1.6, tube r = 0.18** (outer radius
-  1.78), orbiting nodes at radius 1.92 (overall radius ≈ 2.01). Central
-  crystal is upright on the portal axis, height **1.16** (Sculta z ±0.58).
-* **Parts (15):** `ring_outer`, `ring_luminous` (R 1.34, r 0.045, cool blue),
-  `ring_ember` (R 1.22, r 0.030), `hub` (R 0.50, r 0.06), four spokes
-  `spoke_xp`, `spoke_xn`, `spoke_yp`, `spoke_yn` (Sculta ±X/±Y → GLB ±X/±Z),
-  `crystal_lower`, `crystal_upper`, `crystal_band` (cyan waist),
-  `node_ne`, `node_nw`, `node_sw`, `node_se` (orbiting relay nodes at 45°).
-* **Materials (7):** `ember_gold` (main ring, metallic gold with faint
-  emissive), `relay_blue` (emissive 2.6), `ember_glow` (1.8), `hub_bronze`,
-  `portal_crystal` (emissive 1.8), `crystal_band_blue` (2.6), `node_blue` (2.4).
-* **Suggested use:** spin around local `Y` (portal axis), scale up as a
-  universe emblem / decorative marker, pulse node emissive for activity.
-
-### `quazar_emblem.glb` — black-hole emblem (3D source of truth for the icon)
-
-* **Scale / orientation:** black event-horizon sphere **r = 1.0** at origin;
-  photon ring torus R = 1.32 / r = 0.035 in the Sculta XY plane (equatorial);
-  disk rings `disk_inner` (R 1.74, r 0.055) and `accretion_disk`
-  (R 2.02, r 0.13) plus outer `halo_ring` (R 2.36, r 0.022), all flattened
-  and **tilted 15° around X**. Outer diameter ≈ 4.76. (The tilt axis is X in
-  both spaces; after the Z-up → Y-up conversion the lean mirrors.)
-* **Parts (5):** `horizon`, `photon_ring`, `disk_inner`, `accretion_disk`,
-  `halo_ring`.
-* **Materials (5):** `event_horizon` (near-black, rough 1.0), `photon_ring`
-  (warm white-gold, emissive 4.0), `disk_hot` (emissive 3.4), `disk_amber`
-  (emissive 2.6), `halo_ember` (emissive 1.8).
-* **Note:** the desktop icon itself is rendered by `scripts/render_icon.py`
-  with real gravitational lensing (see below), using the same palette and
-  geometry proportions as this GLB. The GLB is the 3D/marketing/emblem
-  counterpart; the app does not need to load it.
+74 generated asset files, 14,854,859 bytes total, all verified by
+`python3 scripts/verify_pixel_assets.py` (**606 checks, 0 failures**).
 
 ---
 
-## 2. Icons (`assets/icons/`)
+## Palette
+
+Taken from the concept art. Pixel art uses flat palette entries with 4×4 Bayer ordered dithering
+between ramp steps, 1 px dark outlines (`#0a0714`) and **no antialiasing or blur**.
+
+| Role | Hex | Notes |
+|---|---|---|
+| Space / near-black indigo | `#080611` `#0c0a1c` `#0d0a1c` `#14102a` | backgrounds, dark accents |
+| Panel fill | `#120e24` `#1b1533` `#1a1533` | UI panels, icon tiles |
+| Deep purple / violet | `#2a1a4e` `#3a2466` `#52328a` `#6b3fa0` | swirl halo, borders, deep fills |
+| Bright violet | `#8a55c8` `#b06cf0` `#c55ad8` | halos, highlights, violet icons |
+| Magenta / pink | `#e07bd8` `#f09ae0` `#ffb6ec` | accents, pink icons, nebula B |
+| Warm orange / rust | `#a8321a` `#c9451c` `#e65a20` `#ff7a26` `#ff8a2a` | accretion disk, orange fills |
+| Amber / gold | `#ffa23a` `#ffb347` `#ffc35a` | photon ring, gold fills, stars |
+| Pale gold / warm white | `#ffe6a8` `#fff3d6` `#fffaf0` | hottest disk core, highlights |
+| Accretion shadow | `#030208` `#05030d` `#070513` `#0b081a` `#110d26` | event-horizon core |
+| Pale text / cream | `#f4e9dc` `#fffaf2` | paper, text, highlights |
+| Light / muted lavender | `#d6c8f5` `#a99cc4` `#9a86c8` `#6e6390` | icon fills, secondary text |
+| Cyan / blue (icy assets) | `#8fdcf5` `#6fd8f5` `#3a7fc4` `#2f8fd0` | comet, ice planet, eye/search lens |
+| Line / outline | `#0a0714` | every sprite/icon 1 px outline |
+
+Full ramps live at the top of `scripts/generate_pixel_assets.py` (`BH_RAMP`, `VIOLET_RAMP`,
+`SHADOW_RAMP`, `OCEAN_RAMP`, `LAND_RAMP`, `ICE_RAMP`, `CLOUD_RAMP`, asteroid/nebula ramps).
+
+---
+
+## Sprites — `assets/sprites/` (PNG, RGBA, exact pixel size)
+
+| File | Size | Visible px | Alpha | Description |
+|---|---|---|---|---|
+| `blackhole.png` | 144×96 | 4354 | 0/150–255 | **Hero Gargantua.** Deep near-black shadow (`r = 19.5 px`), hot white/gold photon ring, tilted (9°) orange→amber→pale-yellow accretion disk with dark rust rim, bright "inner fire" streak crossing in front of the shadow, lensed gold arch hugging the shadow top, and wispy violet/purple/magenta swirl bands with dithered falloff. Transparent outside the glow/render; halo fades out before the canvas edge. |
+| `planet_terran.png` | 32×32 | 680 | opaque | Ocean world: deep→teal oceans, green/ochre continents with wobbling coastlines and shallow shelves, polar ice, swirling white cloud systems, ocean glint, terminator shadow, 1 px dark outline. Lit from upper-left. |
+| `planet_ringed.png` | 40×32 | 575 | opaque | Warm gas giant (orange/amber/cream bands, dark equator belt, small specular glint, night-side maroon limb) with a pale tilted ring (gold/cream main band, faint lavender inner band, dark separation outline) spanning the full width, back half dimmed behind the planet, front half crossing in front; tiny moon at top-right. |
+| `planet_ice.png` | 28×28 | 500 | opaque | Icy cyan/violet world with wavy frost bands, violet frost patches, four elliptical craters (dark bowl, lit lower-right rim, shaded upper-left rim), polar frost cap, glint, night side. |
+| `comet.png` | 26×12 | 115 | opaque | Icy cyan/white comet head on the left (dark outline) with a broken, tapering pixel tail of cyan→blue→violet streaks to the right and a few stray sparkle pixels. |
+| `asteroid_a.png` | 12×12 | 104 | opaque | Hand-drawn rocky grey-purple asteroid, top-left highlight, one crater, 1 px dark outline. |
+| `asteroid_b.png` | 16×16 | 162 | opaque | Larger rounder asteroid with crater (dark bowl + bright lower-right rim), dither-free ramp shading. |
+| `asteroid_c.png` | 20×18 | 271 | opaque | Largest asteroid with two craters, stronger top-left highlight and bottom-right falloff. |
+| `nebula_a.png` | 256×144 | 21179 | 0–238 | Semi-transparent indigo→blue-violet→purple→pink cloud field (domain-warped FBM + soft filaments), ordered-dithered alpha tiers (36 px steps) and colour ramp, sparse 1 px stardust accents. **Alpha is exactly 0 on every border pixel**; fully fades toward all edges/corners. Use as parallax decor (blend normally, e.g. 70–100% opacity). |
+| `nebula_b.png` | 256×144 | 23604 | 0–238 | Warmer magenta/pink/purple variant with peach-gold accents in the densest cores; same construction and border guarantees. |
+| `sparkle.png` | 11×11 | 29 | 0/255 | 4-point pixel star: warm gold vertical arms, pink/violet horizontal arms, 5 px white core, 4 diagonal violet glints. |
+| `logo.png` | 32×32 | 888 | 0/255 | Small emblem for the HUD: rounded dark-indigo square (radius 6) with violet→pink gradient border, dithered nebula glow, mini black hole (orange ring, dark centre, purple swirl, lensed arch) and gold/lavender sparkle pixels. Corners transparent. |
+| `cursor.png` | 12×16 | 108 | 0/255 | Optional pixel arrow cursor: cream fill, lavender shading, gold accent, dark outline; arrow tip is at the top-left. |
+
+Sprite rules: opaque sprites use alpha 0 or 255 only; corners are transparent so outlines and
+rounded shapes sit cleanly on panel backgrounds. `blackhole.png` and nebulae use intermediate
+alpha only for glow/dither fade (nebula cap 238). All sprites are designed to be drawn at ×2 in the
+1280×720+ logical layout (nearest-neighbour).
+
+---
+
+## Icons — `assets/icons/` (16×16 PNG, RGBA)
+
+Each glyph icon is authored as a 14×14 pixel matrix (or procedural pixel geometry), padded by 1 px
+and given an automatic 1 px 4-neighbour dark outline (`#0a0714`). Fills use light lavender, peach
+gold, violet, pink, cyan and cream on dark-purple fills, limited to ≤ 16 RGBA values per icon.
+Logical size is 16×16; draw at ×2 (32×32 screen) with nearest-neighbour filtering.
+
+| Icon | Motif |
+|---|---|
+| `note` | Cream document with folded gold corner and orange text lines |
+| `journal` | Open cream book, lavender spine, violet text lines, pink ribbon bookmark |
+| `plan` | Gold scroll with rolled ends and violet text lines |
+| `task` | Violet-framed checkbox (dark fill) with a thick gold tick |
+| `event` | Calendar (gold header, cream grid) with a gold 5-point sparkle over the lower-right cells |
+| `diary` | Pink hardcover book with deep-violet spine, gold heart, pages edge, ribbon + fork |
+| `knowledge` | Glowing gold lightbulb with highlight, lavender screw base |
+| `list` | Three bullet items: gold bullets + cream lines, violet bullet + lavender line |
+| `calendar` | Calendar with two binder rings, gold→orange header, 4×3 grid of violet day cells |
+| `search` | Magnifier: lavender ring with white highlight, blue glass with cyan/white glint, gold handle |
+| `missions` | Gold/orange pennant flag on a cream pole with base |
+| `projects` | Orange/gold planet (lit upper-left, dark lower-right) with a tilted lavender ring |
+| `universes` | Portal / galaxy: violet outer ring, pale-gold inner ring, white-hot core, pink accents |
+| `settings` | 8-tooth lavender gear with transparent centre hole and light-to-violet shading |
+| `tasks` | Clipboard (lavender frame, gold clip) with three ticked rows: gold ✓ + violet line |
+| `attachment` | Diagonal paperclip (lavender with white highlight) rasterised from a parametric wire path |
+| `clock` | Round clock: lavender bezel, cream face, 2 px deep-violet hands at 3 o'clock, gold centre |
+| `lock` | Padlock: lavender shackle, gold body with highlight, orange/rust shading, dark keyhole |
+| `save` | Floppy disk: violet body with cut corner, lavender shutter + slot, cream label with lines |
+| `edit` | Diagonal pencil: pink eraser, lavender ferrule, gold/orange body, wood tip, violet lead |
+| `eye` | Almond eye: cream sclera, cyan iris, dark pupil with white glint |
+| `trash` | Trash can: lavender lid, 2 px handle, body with violet ribs, darker base |
+| `link` | Two interlocking oval chain links on the diagonal (peach-gold and lavender) |
+| `plus` | Chunky gold plus with white highlight edge and orange shade edge |
+| `close` | 2 px pink X |
+| `minimize` | 2 px lavender horizontal bar |
+| `maximize` | Lavender square frame with transparent interior |
+| `prev` / `next` | 2 px lavender chevrons (left / right) |
+| `back` | 2 px gold left arrow with 45° arrowhead |
+| `check` | 2 px gold tick |
+| `star` | Gold 4-point star, 4×4 white core, orange tips, diagonal glint pixels |
+| `planet` | Small blue/cyan ocean world with green land, white ice cap and glint |
+| `folder` | Gold folder with dark-orange tab, cream top highlight edge |
+| `import` | Gold arrow pointing down into a lavender tray |
+| `export` | Gold arrow pointing up out of a lavender tray |
+| `backup` | Archive box: gold lid, lavender body, pink centre strap, darker base |
+| `refresh` | Two circular arrows (gold top, lavender bottom) with triangular arrowheads |
+| `volume` | Lavender speaker with two gold sound-wave arcs |
+| `mute` | Lavender speaker with a 2 px pink X replacing the waves |
+| `palette` | Painter's palette: lavender body, pink/gold/cyan/violet paint blobs, transparent thumb hole |
+| `help` | Gold question mark with separate dot |
+| `info` | Lavender lowercase "i" with serifs and a cyan dot |
+
+All 43 names required by the brief are present:
+`note, journal, plan, task, event, diary, knowledge, list, calendar, search, missions, projects,
+universes, settings, tasks, attachment, clock, lock, save, edit, eye, trash, link, plus, close,
+minimize, maximize, prev, next, back, check, star, planet, folder, import, export, backup,
+refresh, volume, mute, palette, help, info`.
+
+### Application icons
 
 | File | Size | Notes |
 |---|---|---|
-| `quazar-512.png` | 512×512 RGB PNG, ~215 KB | master icon |
-| `quazar-256.png` | 256×256 RGB PNG, ~65 KB | downsampled from the float master with Lanczos |
-| `quazar-128.png` | 128×128 RGB PNG, ~20 KB | downsampled from the float master with Lanczos |
-| `quazar.svg` | 512×512 SVG, ~580 KB | self-contained SVG embedding `quazar-512.png` as base64 (`href` + `xlink:href`), pixel-identical everywhere |
+| `quazar-512.png` | 512×512 | 64×64 pixel composition upscaled ×8 (nearest-neighbour, no blur) |
+| `quazar-256.png` | 256×256 | same 64×64 grid upscaled ×4 |
+| `quazar-128.png` | 128×128 | same 64×64 grid upscaled ×2 |
 
-Artwork: Gargantua-like black hole on a deep near-black star field — dark
-shadow, thin white-gold photon ring on the shadow edge, warm gold/amber
-accretion disk whose far side is gravitationally lensed into the arch above
-and the secondary arc below the shadow, turbulent filaments, subtle bloom.
-No text. Legible down to 32–48 px.
-
-How it is made (`scripts/render_icon.py`): a numpy ray tracer integrates null
-geodesics (`a = −1.5 h² r / r⁵`, velocity-Verlet, r_s = 1) from a camera
-18 r_s away at 9.5° elevation, alpha-composites emissive disk crossings
-(Doppler beaming + gravitational redshift + turbulent streaks), adds a photon
-ring at the critical impact parameter b_c = 3√3/2, samples a procedural
-equirectangular star field (4096×2048) along escaped rays, then applies
-multi-octave bloom, an anamorphic streak, ACES-style filmic tone mapping,
-vignette and dithered Lanczos downsampling. Internal render size 1024×1024,
-reduced to 512 / 256 / 128. Deterministic (seed 20261226).
+Composition (64×64 logical): rounded-square dark indigo tile (transparent corners) with a
+violet→pink gradient border (light from top-left), dithered deep-space fill, blue/violet nebula
+glow, pixel stars, the hero black hole (orange accretion disk, white-gold lensed arch and photon
+ring, violet swirl arcs, dark shadow) and four-point gold/lavender sparkles. Because all three
+sizes are exact integer nearest-neighbour upscales of one grid, pixel blocks are perfectly crisp
+(verified by the verifier).
 
 ---
 
-## 3. Audio (`assets/audio/`)
+## Audio — `assets/audio/` (WAV, 44.1 kHz, 16-bit PCM, little-endian)
 
-Generated by `scripts/generate_audio.py` (numpy + stdlib `wave`, fixed seeds,
-~35 s). No external samples. All files 44.1 kHz, 16-bit PCM WAV.
+Everything is synthesised by `scripts/generate_pixel_audio.py` with numpy + stdlib `wave`:
+naive pulse/triangle/saw/square oscillators, envelopes, bitcrushing, FIR-filtered notes,
+zero-phase circular FFT filters, noise-based kick/snare/hats and **circular** delay/reverb.
 
-### Ambient loops — stereo, 60.0 s, seamless
+### Music loops (stereo, seamless)
 
-Every oscillator frequency / LFO is quantised to an integer number of cycles
-per 60 s loop (`k / 60 Hz`), filtered noise is synthesised directly in the
-frequency domain at loop length N, and reverb is a circular convolution, so
-sample N−1 flows into sample 0 with no discontinuity (verified by comparing
-the seam step and second difference against the file's own 99.9th percentile).
-
-| File | Duration | Peak | RMS | Size | Character |
+| File | Duration | Samples | Peak | RMS | Seam jump |
 |---|---|---|---|---|---|
-| `ambient_gargantua.wav` | 60.00 s | 0.785 | −17.5 dBFS | 10.6 MB | A minor: deep A0/A1 sub drone with slow 0.2 Hz beating, warm evolutive pad chords Am(add9) → Fmaj7 → Dm9 → Em7 (3.75 s crossfades, detuned additive voices), airy solar-wind noise, sparse high glass/bell overtones in A-minor pentatonic, soft 24-per-loop heartbeat pulse (every 2.5 s), 5.2 s circular reverb |
-| `ambient_event_horizon.wav` | 60.00 s | 0.795 | −18.0 dBFS | 10.6 MB | D minor, ethereal / weightless: low rumble + D1/D2 drone with beating, choir-like formant pads (`oo`/`oh`/`ah`/`eh` vowels) Dm(add9) → B♭maj7 → Fmaj9 → Asus4(add9), slow breathing air "tides", long attacked glass tones + rare star pings in D-minor pentatonic, 6.2 s circular reverb |
+| `ambient_singularity.wav` | 37.895 s | 1,671,158 | 0.847 | −18.00 dBFS | 0.020 (p99.9 sample step 0.12) |
+| `ambient_nebula.wav` | 42.857 s | 1,890,000 | 0.818 | −15.50 dBFS | 0.014 (p99.9 sample step 0.12) |
 
-Spectral energy balance: Gargantua ≈ 31 % (<60 Hz) / 32 % (60–250) / 32 %
-(250–2 k) / 5 % (>2 k); Event Horizon ≈ 29 / 29 / 35 / 7 %. No clipping; peaks
-below 0.85. Both loop exactly for any number of repetitions.
+**`ambient_singularity.wav`** — cozy warm pixel-space chiptune for night-time (Stardew-Valley-night
+mood): **76 BPM, 12 bars (48 beats), C major**, progression `Cmaj7(9) | Am9 | Fmaj7(9) | G6(9)`
+× 3 rounds.
+* Soft triangle/sine pad (detuned ±0.28 % stereo pairs, circular low-pass 1.45 kHz, slow breathing LFO).
+* Triangle bass plucks (root / fifth / octave pattern) through a circular 520 Hz low-pass.
+* 25 % pulse arpeggio eighths (7-bit bitcrush, low-passed, alternating pan, dotted-8th ping-pong echo).
+* Sparse high 12.5 % pulse "twinkle" off-beats (6-bit bitcrush, long ping-pong echo).
+* Gentle vibrato lead melody (triangle + 25 % pulse, 5.1 Hz ±0.24 semitone, delayed onset) in rounds 2–3 (bars 5–12).
+* Soft pixel kick (sine pitch drop 108→44 Hz) on beats 1 & 3, ghost kick on 3.5 from bar 5, quiet off-beat hats.
+* Airy periodic filtered-noise bed; circular convolution reverb (2.1 s synthetic IR).
+* Master: DC removal, RMS set to −18 dBFS, soft-knee tanh limiting to keep peak in 0.75–0.85.
 
-### SFX — mono, 44.1 kHz 16-bit, peak ≤ 0.85, 3–35 ms fade-out (plus short fade-in)
+**`ambient_nebula.wav`** — darker, driving synthwave / Dead-Cells-flavoured pixel energy:
+**112 BPM, 20 bars (80 beats), D harmonic minor**, progression `Dm | Bb | Gm | A (with C#)`
+× 5 rounds with an intro, two lead motifs and variation.
+* Pulsing 16th-note bass arpeggio (saw + 50 % pulse, per-note filter envelope, 7-bit bitcrush, tanh saturation, accents on quarters).
+* Square/saw lead (50 % + detuned 25 % pulse + saw, 5.7 Hz vibrato, low-pass 6.2 kHz, 7-bit crush) with dotted-8th ping-pong echo; bars 5–20 (intro bars 1–4 have no lead).
+* Detuned saw/tri/sine pad, circular low-pass 1.5 kHz, periodic LFO.
+* Heartbeat kick ("lub-dub" thumps on beats 1 and 3), gated 6-bit noise snare on beats 2 and 4 (from round 2), 16th hats (from bar 3).
+* Atmospheric periodic band-noise bed; circular reverb (1.9 s IR).
+* Master: RMS −15.5 dBFS, soft-knee limited, peak ≈ 0.82.
 
-| File | Duration | Peak | RMS dBFS | Description |
+**Why the loops are seamless.** All musical events are added into a loop-length buffer with
+wrap-around (`start % N`, tails wrap to the beginning), every echo uses `np.roll` (circular),
+reverb/filters are circular FFT convolutions / zero-phase FFT filters whose impulse responses are
+zero-padded to exactly the loop length, LFOs complete an integer number of cycles per loop, and the
+loop length is an exact rational number of beats (76 BPM × 48 beats; 112 BPM × 80 beats = exactly
+1,890,000 samples). Consequently the sample immediately before sample 0 is a true continuation of
+the music. Verified numerically: boundary jump and boundary 2nd difference stay well below the
+99.9th percentile of ordinary interior sample steps, local RMS around the seam matches global RMS,
+DC offset < 1e-4.
+
+### SFX (mono, short chiptune blips)
+
+| File | Duration | Peak | RMS | Character |
 |---|---|---|---|---|
-| `click.wav` | 0.220 s | 0.78 | −14.2 | soft UI tick: low gravitational thump (128→54 Hz) + tiny airy tick |
-| `select.wav` | 0.320 s | 0.76 | −14.6 | gentle two-note chime A5 + E6 with short warm body |
-| `open.wav` | 0.720 s | 0.74 | −18.7 | airy whoosh/riser: band noise sweeping 280 Hz → 2.8 kHz + soft rising tone |
-| `create.wav` | 0.950 s | 0.82 | −17.5 | bright star "ding": E6/B6 bell chord, upward sparkle run to C8, airy shimmer |
-| `supernova.wav` | 2.600 s | 0.84 | −17.0 | deep saturated boom (96→31 Hz) + sub rumble + ignition crack + expanding bright shimmer and high bell cluster |
-| `portal.wav` | 1.600 s | 0.82 | −21.1 | swirling whoosh riser (220 Hz → 2.1 kHz with accelerating swirl tremolo) + rising detuned tones + arrival ping |
-| `unlock.wav` | 1.150 s | 0.80 | −13.4 | warm rising D-major chord (D3…D5 staggered) with soft shimmer |
-| `deny.wav` | 0.380 s | 0.74 | −14.0 | low muted double-thud (two soft 100→60 Hz thumps), deliberately gentle |
-| `whoosh.wav` | 0.820 s | 0.76 | −17.0 | camera fly-by air: noise band rising to a pass-by peak then receding |
-| `pulse.wav` | 0.200 s | 0.72 | −11.9 | soft heartbeat pulse (66→56 Hz sine thump) for hover/idle accents |
+| `click.wav` | 0.070 s | 0.620 | −13.0 dBFS | Crisp 50 % square blip, 1245→1661 Hz step, 6-bit crush |
+| `hover.wav` | 0.050 s | 0.300 | −22.8 dBFS | Very soft triangle + sine tick at 880/1760 Hz |
+| `select.wav` | 0.165 s | 0.680 | −16.2 dBFS | Rising two-note chime E6→B6 (triangle + sine + sparkle) |
+| `open.wav` | 0.240 s | 0.700 | −13.1 dBFS | Window-open arpeggio C5–E5–G5–C6, 25 % pulse + triangle |
+| `create.wav` | 0.520 s | 0.800 | −13.9 dBFS | Sparkle/coin up-arpeggio with shimmering sine tail |
+| `supernova.wav` | 2.050 s | 0.820 | −14.9 dBFS | 6-bit noise burst + descending sine boom + low growl + randomised sparkle pings |
+| `portal.wav` | 1.000 s | 0.720 | −18.1 dBFS | Swirling whoosh: rising saw/pulse sweep 180 Hz→~1.4 kHz with accelerating vibrato, tremolo and filtered-noise swell |
+| `unlock.wav` | 0.660 s | 0.740 | −16.2 dBFS | Warm major arpeggio C–E–G–C'–E' with soft shimmer |
+| `deny.wav` | 0.320 s | 0.660 | −7.8 dBFS | Low two-tone 5-bit buzz 207.7→174.6 Hz (25 ms gap) |
+| `whoosh.wav` | 0.400 s | 0.550 | −19.3 dBFS | Camera fly-by: three gaussian-swept noise bands + falling tone |
+| `pulse.wav` | 0.145 s | 0.560 | −15.1 dBFS | Soft heartbeat thump (sine 100→46 Hz) |
+| `error.wav` | 0.245 s | 0.600 | −12.8 dBFS | Low two-pulse 5-bit error blip 155.6→116.5 Hz |
+| `save.wav` | 0.155 s | 0.560 | −17.0 dBFS | Tiny confirm blip G6→C7 (triangle + octave sine) |
 
-All mono files start and end at digital silence (`|sample| < 0.002`) and have a
-clear fade-out over the last 20–350 ms.
+All SFX start and end at zero (short cosine-shaped fade-in/out; residual |first|/|last| ≤ 0.003),
+are DC-free, peak-normalised to the values above (all ≤ 0.85, no clipping), and are 44.1 kHz
+16-bit mono PCM WAV.
 
 ---
 
-## 4. Regenerating everything
+## Fonts
 
-Prerequisites: `sculta` 0.4.7+ in `PATH`, Python 3 with `numpy` and `PIL`,
-bash. No network needed.
+`assets/fonts/` is provided separately and **not modified** by these scripts. All three families
+are licensed under the **SIL Open Font License, Version 1.1**; the full licence texts ship next to
+the fonts.
 
-```bash
-# all at once (models → audio → icon → verification; a few minutes)
-bash scripts/build_all.sh
+| File | Family / source | Licence file |
+|---|---|---|
+| `PressStart2P-Regular.ttf` | Press Start 2P — Copyright 2012 The Press Start 2P Project Authors (CodeMan38 / cody@zone38.net); Google Fonts | `PressStart2P-OFL.txt` |
+| `Silkscreen-Regular.ttf`, `Silkscreen-Bold.ttf` | Silkscreen — Copyright 2001 The Silkscreen Project Authors (Jason Kottke); Google Fonts | `Silkscreen-OFL.txt` |
+| `PixelifySans.ttf` | Pixelify Sans — Copyright 2021 The Pixelify Sans Project Authors (https://github.com/eifetx/Pixelify-Sans); Google Fonts | `PixelifySans-OFL.txt` |
 
-# or individually
-bash scripts/build_models.sh                 # sculta re-export + previews, checks WT=ok NM=0
-bash scripts/build_models.sh comet beacon    # only selected models
+Intended roles (per the pixel redesign): Press Start 2P for headings/buttons, Silkscreen for
+labels/captions, Pixelify Sans for body text.
 
-python3 scripts/generate_audio.py            # ~35 s, writes all 12 WAVs + stats table
-python3 scripts/generate_audio.py --check    # stats only, no regeneration
+---
 
-python3 scripts/render_icon.py               # ~50 s, 1024² trace -> 512/256/128 PNG + SVG
-python3 scripts/render_icon.py --render-size 384 --out /tmp/icon_test   # quick draft
+## Regeneration & verification
 
-python3 scripts/verify_assets.py             # validates every asset, exits non-zero on failure
-```
-
-Single-model Sculta command (what `build_models.sh` runs):
+Requirements: **Python 3.10+**, **Pillow** (tested 12.3.0), **numpy** (tested 2.5.5). No other
+packages, no network, no fonts or external files needed for generation.
 
 ```bash
-cd assets/models
-sculta eval --strict --scene --out comet.glb --render preview_comet.png --view iso --size 640 comet.sculta
+# regenerate all sprites + icons + app icons   (~2 s)
+python3 scripts/generate_pixel_assets.py
+
+# regenerate the 2 music loops + 13 SFX         (~25 s)
+python3 scripts/generate_pixel_audio.py
+
+# verify every file: dimensions, palette, alpha rules, icon density,
+# WAV format, durations, peak, RMS, seamless-loop metrics, fades
+python3 scripts/verify_pixel_assets.py
+
+# everything in one go (generate + generate + verify)
+./scripts/build_assets.sh
 ```
 
-`build_models.sh` fails if any part reports `WT!=ok`, `NM!=0`, or if Sculta
-prints a warning. `verify_assets.py` re-checks GLB headers (magic `glTF`,
-version 2, length, JSON+BIN chunks, expected node names), icon sizes and SVG
-embedding, WAV formats, durations, peaks, RMS windows, fade-outs and loop
-seams.
+* **Deterministic:** all random streams use fixed seeds (`numpy.random.default_rng(seed)` /
+  hand-placed pixel data), and two consecutive full rebuilds produce byte-identical files for all
+  74 assets (SHA-256 checked).
+* `QUAZAR_AUDIO_DEBUG=1 python3 scripts/generate_pixel_audio.py` additionally prints per-bus RMS,
+  peak, spectral centroid and >1 kHz energy for mix balancing.
+* `scripts/verify_pixel_assets.py` exits non-zero if any check fails and prints file sizes, key
+  metrics and a check summary (sprites 95, icons 366, audio 145 checks).
 
-## 5. Notes for the app integrator
+Generation seeds (for reference): black hole `seed=7`; logo black hole `seed=11`; app-icon black
+hole `seed=21`, star placement `seed=4242`; terraformed-planet features are hand-placed;
+`nebula_a` `seed=1337`, `nebula_b` `seed=7331`; audio seeds are fixed inside the synth functions
+(noise beds 90210 / 55123, reverb IRs 1901 / 2902, etc.).
 
-* Models are compact and untextured; scale them in the scene as needed. No
-  animations are baked into the GLBs.
-* Emissive strength lives in `KHR_materials_emissive_strength`; renderers that
-  ignore that extension still get `emissiveFactor` (the glow colour), so
-  `comet`, `beacon`, `portal_station` and `quazar_emblem` remain readable.
-* `planet_terran`, `planet_ringed`, `beacon` spin naturally around GLB `+Y`;
-  `portal_station` also spins around `+Y`; `comet` travels along `+X` (tail
-  trailing). `quazar_emblem`'s disk tilt is around `X`; spin it around the
-  tilted disk's normal or leave static.
-* Geometry is centred at the origin unless noted (beacon crystal centred;
-  comet nucleus near origin, tail to +X; planets centred).
-* Ambient loops can be looped sample-accurately without crossfade; if the
-  player needs a tiny safety margin, a 20 ms crossfade is inaudible but not
-  required. Start app playback at reduced gain (~30–35 % per design).
-* No `.desktop` file or other metadata is placed here by design — only icon
-  files live in `assets/icons/`.
+---
+
+## Iconography & asset usage notes
+
+* **Logical pixel scale:** sprites are authored at 1:1 logical pixels and look best drawn at ×2
+  with nearest-neighbour filtering; 16×16 icons therefore appear as 32×32 on screen. The app icons
+  are crisp integer upscales (×2/×4/×8) of one 64×64 grid.
+* **Transparency:** all PNGs are straight-alpha RGBA. Only `blackhole.png`, `nebula_a.png`,
+  `nebula_b.png` use partial alpha for glow / dithered fade; everything else is alpha 0 or 255.
+* **Nebulae** are 256×144 parallax decor layers; alpha is guaranteed 0 on the outer 4 px border
+  ring (fade window: ~34 px horizontally, ~26 px vertically, elliptical corner fade), so they can
+  be tiled/parallax-scrolled without visible seams. `nebula_a` is cool indigo/violet/pink,
+  `nebula_b` is warm magenta/pink with gold accents.
+* **Audio integration:** both ambient loops are stereo; SFX are mono (duplicate to both channels
+  when mixing). Suggested relative gains: music 0.55–0.65, UI clicks 0.6–0.8, supernova 0.9.
+  `ambient_singularity.wav` is mastered ~2.5 dB quieter than `ambient_nebula.wav` by design
+  (RMS −18 vs −15.5 dBFS).
+
+---
+
+## Provenance / licence
+
+* **Art & audio generated here** (`assets/sprites/*`, `assets/icons/*`, `assets/audio/*`,
+  `scripts/generate_pixel_assets.py`, `scripts/generate_pixel_audio.py`,
+  `scripts/verify_pixel_assets.py`, `scripts/build_assets.sh`): original work created for QUAZAR
+  Pixel Edition; no third-party images, icon packs, sprite sheets, music, samples or sound
+  libraries were used or sampled. All shapes come from pixel matrices / math in the generator and
+  all sound comes from oscillators, envelopes, filtered noise and synthetic impulse responses.
+* **Fonts** in `assets/fonts/`: third-party, SIL OFL 1.1 (see their `*-OFL.txt` files).
+* **Concept art**: used as a visual reference for palette, composition and mood only; not
+  redistributed here and not embedded in any asset.

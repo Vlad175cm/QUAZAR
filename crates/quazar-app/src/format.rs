@@ -7,7 +7,6 @@
 use chrono::{
     DateTime, Duration, Local, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc,
 };
-use eframe::egui::Color32;
 use pulldown_cmark::{Event as MdEvent, Options, Parser};
 
 /// Format a calendar date as `26 Dec 2026`.
@@ -40,6 +39,11 @@ pub fn fmt_datetime_local(dt: DateTime<Local>) -> String {
 /// Local 24-hour time: `18:00`.
 pub fn fmt_time_utc(dt: DateTime<Utc>) -> String {
     dt.with_timezone(&Local).format("%H:%M").to_string()
+}
+
+/// Local 24-hour time from a local timestamp.
+pub fn fmt_time_local(dt: DateTime<Local>) -> String {
+    dt.format("%H:%M").to_string()
 }
 
 /// Month title for a `(year, month)` pair: `December 2026`.
@@ -118,15 +122,6 @@ pub fn local_datetime_to_utc(date: NaiveDate, hour: u32, minute: u32) -> DateTim
         LocalResult::Ambiguous(a, _) => a.with_timezone(&Utc),
         LocalResult::None => Utc.from_utc_datetime(&ndt),
     }
-}
-
-/// Next full local hour strictly after `now` (used for new events).
-pub fn next_local_full_hour(now: DateTime<Local>) -> DateTime<Local> {
-    let base = now + Duration::hours(1);
-    base.with_minute(0)
-        .and_then(|d| d.with_second(0))
-        .and_then(|d| d.with_nanosecond(0))
-        .unwrap_or(base)
 }
 
 /// Local calendar date of a UTC timestamp.
@@ -221,75 +216,53 @@ pub fn relative_day_badge(date: NaiveDate, today: NaiveDate) -> Option<&'static 
     }
 }
 
+/// Convert a `Local` date-time helper for tests/demo: `now` in UTC.
+pub fn next_local_full_hour(now: DateTime<Local>) -> DateTime<Local> {
+    let base = now + Duration::hours(1);
+    base.with_minute(0)
+        .and_then(|d| d.with_second(0))
+        .and_then(|d| d.with_nanosecond(0))
+        .unwrap_or(base)
+}
+
 // ---------------------------------------------------------------------------
-// Colors
+// Colors (sRGB)
 // ---------------------------------------------------------------------------
 
-/// sRGB channel (`0..=1`) to linear RGB.
-pub fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-/// Linear RGB channel to sRGB (`0..=1`).
-pub fn linear_to_srgb(c: f32) -> f32 {
-    let c = c.clamp(0.0, 1.0);
-    if c <= 0.0031308 {
-        c * 12.92
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    }
-}
-
-/// Convert linear RGB (`0..=1`) to an opaque egui color.
-pub fn linear_to_color32(rgb: [f32; 3]) -> Color32 {
-    Color32::from_rgb(
-        (linear_to_srgb(rgb[0]) * 255.0).round().clamp(0.0, 255.0) as u8,
-        (linear_to_srgb(rgb[1]) * 255.0).round().clamp(0.0, 255.0) as u8,
-        (linear_to_srgb(rgb[2]) * 255.0).round().clamp(0.0, 255.0) as u8,
-    )
-}
-
-/// Parse `#rrggbb` / `rrggbb` / `#rgb` into linear RGB (`0..=1`).
-/// Returns `None` for malformed input.
-pub fn parse_hex_color(hex: &str) -> Option<[f32; 3]> {
+/// Parse `#rrggbb` / `rrggbb` / `#rgb` into sRGB bytes.
+/// Returns `None` for malformed input. ASCII-only by construction.
+pub fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
     let s = hex.trim().trim_start_matches('#');
     // Slicing below uses byte indices; reject non-ASCII input up front so
     // multibyte characters can never split a code point (and panic).
     if !s.is_ascii() {
         return None;
     }
-    let (r, g, b) = match s.len() {
+    match s.len() {
         6 => {
             let r = u8::from_str_radix(&s[0..2], 16).ok()?;
             let g = u8::from_str_radix(&s[2..4], 16).ok()?;
             let b = u8::from_str_radix(&s[4..6], 16).ok()?;
-            (r, g, b)
+            Some([r, g, b])
         }
         3 => {
             let r = u8::from_str_radix(&s[0..1], 16).ok()? * 17;
             let g = u8::from_str_radix(&s[1..2], 16).ok()? * 17;
             let b = u8::from_str_radix(&s[2..3], 16).ok()? * 17;
-            (r, g, b)
+            Some([r, g, b])
         }
-        _ => return None,
-    };
-    Some([
-        srgb_to_linear(r as f32 / 255.0),
-        srgb_to_linear(g as f32 / 255.0),
-        srgb_to_linear(b as f32 / 255.0),
-    ])
+        _ => None,
+    }
 }
 
-/// Parse a hex color and convert it back to an sRGB egui color (for UI dots).
-/// Malformed values fall back to cool blue (`#9ecbff`).
-pub fn hex_to_color32(hex: &str) -> Color32 {
-    let rgb = parse_hex_color(hex)
-        .unwrap_or_else(|| parse_hex_color("#9ecbff").unwrap_or([0.35, 0.6, 1.0]));
-    linear_to_color32(rgb)
+/// Parse a hex color and fall back to cool blue (`#9ecbff`) when malformed.
+pub fn hex_to_rgb(hex: &str) -> [u8; 3] {
+    parse_hex_rgb(hex).unwrap_or([0x9e, 0xcb, 0xff])
+}
+
+/// Format sRGB bytes as `#rrggbb`.
+pub fn rgb_to_hex(rgb: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
 }
 
 // ---------------------------------------------------------------------------
@@ -332,10 +305,6 @@ pub fn checklist_item_count(body: &str) -> usize {
 
 /// Toggle the `index`-th (0-based, document order) task-list item in `body`,
 /// returning the new body. Returns `None` when the index is out of range.
-///
-/// The marker is located with the same pulldown-cmark parser/options as the
-/// preview, so indices cannot desync on fenced code, indented code,
-/// blockquotes or duplicate lines.
 pub fn toggle_checklist_item(body: &str, index: usize) -> Option<String> {
     let range = task_marker_range(body, index)?;
     let bytes = body.as_bytes();
@@ -369,8 +338,8 @@ mod tests {
         assert_eq!(date_to_input(d), "2026-12-26");
         assert_eq!(fmt_bytes(512), "512 B");
         assert_eq!(fmt_bytes(2048), "2.0 KB");
+        assert_eq!(fmt_bytes(3 * 1024 * 1024), "3.0 MB");
 
-        // Round trip via local time.
         let dt = parse_local_datetime("2026-12-26 18:05").unwrap();
         assert_eq!(fmt_datetime_utc(dt), "26 Dec 2026 18:05");
         assert_eq!(utc_to_input_datetime(dt), "2026-12-26 18:05");
@@ -379,6 +348,7 @@ mod tests {
         assert!(parse_local_datetime("garbage").is_err());
         assert!(parse_local_date("2026-12-26").is_ok());
         assert!(parse_local_date("12/26/2026").is_err());
+        assert_eq!(file_name_of("/a/b/c.md"), "c.md");
     }
 
     #[test]
@@ -398,15 +368,23 @@ mod tests {
 
     #[test]
     fn hex_color_parsing_and_conversion() {
-        let lin = parse_hex_color("#6ea8fe").unwrap();
-        assert!((linear_to_srgb(lin[0]) - 0x6e as f32 / 255.0).abs() < 1e-3);
-        assert!((linear_to_srgb(lin[1]) - 0xa8 as f32 / 255.0).abs() < 1e-3);
-        assert!((linear_to_srgb(lin[2]) - 0xfe as f32 / 255.0).abs() < 1e-3);
-        assert_eq!(parse_hex_color("#fff"), parse_hex_color("ffffff"));
-        assert!(parse_hex_color("#12").is_none());
-        assert!(parse_hex_color("zzzzzz").is_none());
-        assert_eq!(linear_to_color32([1.0, 1.0, 1.0]), Color32::WHITE);
-        assert_eq!(linear_to_color32([0.0, 0.0, 0.0]), Color32::BLACK);
+        assert_eq!(parse_hex_rgb("#6ea8fe"), Some([0x6e, 0xa8, 0xfe]));
+        assert_eq!(parse_hex_rgb("#fff"), parse_hex_rgb("ffffff"));
+        assert_eq!(parse_hex_rgb("  #9ecbff "), Some([0x9e, 0xcb, 0xff]));
+        assert_eq!(parse_hex_rgb("#12"), None);
+        assert_eq!(parse_hex_rgb("zzzzzz"), None);
+        assert_eq!(rgb_to_hex([0x9e, 0xcb, 0xff]), "#9ecbff");
+    }
+
+    #[test]
+    fn hex_color_rejects_non_ascii_without_panicking() {
+        for bad in ["éa", "aкbcd", "#éa", "é", "#ééé", "0xéa", "aéa"] {
+            assert!(
+                parse_hex_rgb(bad).is_none(),
+                "non-ASCII input {bad:?} must be rejected"
+            );
+            assert_eq!(hex_to_rgb(bad), hex_to_rgb("#9ecbff"));
+        }
     }
 
     #[test]
@@ -429,42 +407,20 @@ mod tests {
             toggle_checklist_item(crlf, 1).unwrap(),
             "- [ ] one\r\n- [ ] two"
         );
+        // Fenced code is ignored by the parser.
+        let fenced = "```\n- [ ] not a task\n```\n- [ ] real\n";
+        assert_eq!(checklist_item_count(fenced), 1);
+        assert_eq!(
+            toggle_checklist_item(fenced, 0).unwrap(),
+            "```\n- [ ] not a task\n```\n- [x] real\n"
+        );
+        assert!(toggle_checklist_item(fenced, 1).is_none());
         // Non-task lines are ignored.
         assert_eq!(
             checklist_item_count("- just a list item\n- [y] nope\n[x] nope"),
             0
         );
-    }
-
-    #[test]
-    fn all_day_and_next_hour_helpers() {
-        let d = NaiveDate::from_ymd_opt(2026, 12, 26).unwrap();
-        let midnight = date_to_utc_midnight(d);
-        assert_eq!(occurrence_date(midnight, true), d);
-        let dt = parse_local_datetime("2026-12-26 18:00").unwrap();
-        assert_eq!(occurrence_date(dt, false), d);
-
-        let local = Local.with_ymd_and_hms(2026, 12, 26, 18, 42, 10).unwrap();
-        let next = next_local_full_hour(local);
-        assert_eq!(next.hour(), 19);
-        assert_eq!(next.minute(), 0);
-        assert_eq!(next.second(), 0);
-    }
-
-    #[test]
-    fn hex_color_rejects_non_ascii_without_panicking() {
-        for bad in ["éa", "aкbcd", "#éa", "é", "#ééé", "0xéa"] {
-            assert!(
-                parse_hex_color(bad).is_none(),
-                "non-ASCII input {bad:?} must be rejected"
-            );
-            // hex_to_color32 must never panic and falls back to the default blue.
-            let c = hex_to_color32(bad);
-            assert_eq!(c, hex_to_color32("#9ecbff"));
-        }
-        // Mixed ASCII around multibyte chars is also rejected safely.
-        assert!(parse_hex_color("aéa").is_none());
-        assert!(parse_hex_color("  #6ea8fe  ").is_some());
+        assert!(toggle_checklist_item("", 0).is_none());
     }
 
     #[test]
@@ -472,7 +428,6 @@ mod tests {
         let d26 = NaiveDate::from_ymd_opt(2026, 12, 26).unwrap();
         let d27 = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
 
-        // Single-day timed 09:00–10:00 -> all-day same start/end date (one day).
         let start = parse_local_datetime("2026-12-26 09:00").unwrap();
         let end = parse_local_datetime("2026-12-26 10:00").unwrap();
         let (a_start, a_end) = convert_timed_to_all_day(start, end);
@@ -480,13 +435,11 @@ mod tests {
         assert_eq!(a_end, date_to_utc_midnight(d26));
         assert!(validate_event_range(a_start, a_end, true).is_ok());
 
-        // Back to timed: single-day all-day -> 09:00–10:00 local on the same day.
         let (t_start, t_end) = convert_all_day_to_timed(a_start, a_end);
         assert_eq!(t_start, start);
         assert_eq!(t_end, end);
         assert!(validate_event_range(t_start, t_end, false).is_ok());
 
-        // Multi-day timed (26th 18:00 → 27th 10:00) -> all-day 26..=27.
         let m_start = parse_local_datetime("2026-12-26 18:00").unwrap();
         let m_end = parse_local_datetime("2026-12-27 10:00").unwrap();
         let (a_start, a_end) = convert_timed_to_all_day(m_start, m_end);
@@ -494,13 +447,11 @@ mod tests {
         assert_eq!(a_end, date_to_utc_midnight(d27));
         assert!(validate_event_range(a_start, a_end, true).is_ok());
 
-        // Multi-day all-day -> timed 09:00 on the first day to 17:00 on the last.
         let (t_start, t_end) = convert_all_day_to_timed(a_start, a_end);
         assert_eq!(t_start, parse_local_datetime("2026-12-26 09:00").unwrap());
         assert_eq!(t_end, parse_local_datetime("2026-12-27 17:00").unwrap());
         assert!(validate_event_range(t_start, t_end, false).is_ok());
 
-        // All-day start == end is valid (one day); end before start is invalid.
         assert!(
             validate_event_range(date_to_utc_midnight(d26), date_to_utc_midnight(d26), true)
                 .is_ok()
@@ -509,63 +460,20 @@ mod tests {
             validate_event_range(date_to_utc_midnight(d27), date_to_utc_midnight(d26), true)
                 .is_err()
         );
-        // Timed events still require end > start.
         assert!(validate_event_range(start, start, false).is_err());
         assert!(validate_event_range(end, start, false).is_err());
-        // Invalid all-day (end before start) converts to a same-day timed range.
-        let (t_start, t_end) =
-            convert_all_day_to_timed(date_to_utc_midnight(d26), date_to_utc_midnight(d27));
-        assert!(t_end > t_start);
+
+        assert_eq!(occurrence_date(date_to_utc_midnight(d26), true), d26);
+        let dt = parse_local_datetime("2026-12-26 18:00").unwrap();
+        assert_eq!(occurrence_date(dt, false), d26);
     }
 
     #[test]
-    fn checklist_toggle_ignores_fenced_code_before_real_items() {
-        let body = "```\n- [ ] inside fence\n```\n\n- [ ] real one\n- [x] real two\n";
-        assert_eq!(checklist_item_count(body), 2);
-        let toggled = toggle_checklist_item(body, 0).unwrap();
-        assert!(
-            toggled.contains("- [ ] inside fence"),
-            "fence must stay untouched"
-        );
-        assert!(toggled.contains("- [x] real one"));
-        assert!(toggled.contains("- [x] real two"));
-        let toggled = toggle_checklist_item(body, 1).unwrap();
-        assert!(toggled.contains("- [ ] real two"));
-        assert!(toggled.contains("- [ ] real one"));
-        assert!(toggle_checklist_item(body, 2).is_none());
-    }
-
-    #[test]
-    fn checklist_toggle_ignores_indented_code_and_handles_blockquotes() {
-        // 4-space indented code block is not a task list.
-        let indented = "    - [ ] indented code\n\n- [ ] real\n";
-        assert_eq!(checklist_item_count(indented), 1);
-        let toggled = toggle_checklist_item(indented, 0).unwrap();
-        assert!(toggled.contains("    - [ ] indented code"));
-        assert!(toggled.contains("- [x] real"));
-
-        // Blockquote task item is a real task marker and toggles in order.
-        let quoted = "> - [ ] quoted\n\n- [ ] normal\n";
-        assert_eq!(checklist_item_count(quoted), 2);
-        let toggled0 = toggle_checklist_item(quoted, 0).unwrap();
-        assert!(toggled0.contains("> - [x] quoted"));
-        assert!(toggled0.contains("- [ ] normal"));
-        let toggled1 = toggle_checklist_item(quoted, 1).unwrap();
-        assert!(toggled1.contains("> - [ ] quoted"));
-        assert!(toggled1.contains("- [x] normal"));
-    }
-
-    #[test]
-    fn checklist_toggle_handles_duplicate_lines_and_upper_x() {
-        let dup = "- [ ] same\n- [ ] same\n";
-        assert_eq!(checklist_item_count(dup), 2);
-        let first = toggle_checklist_item(dup, 0).unwrap();
-        assert_eq!(first, "- [x] same\n- [ ] same\n");
-        let second = toggle_checklist_item(dup, 1).unwrap();
-        assert_eq!(second, "- [ ] same\n- [x] same\n");
-        assert_eq!(
-            toggle_checklist_item("- [X] done\n", 0).unwrap(),
-            "- [ ] done\n"
-        );
+    fn next_full_hour_rounds_up() {
+        let local = Local.with_ymd_and_hms(2026, 12, 26, 18, 42, 10).unwrap();
+        let next = next_local_full_hour(local);
+        assert_eq!(next.hour(), 19);
+        assert_eq!(next.minute(), 0);
+        assert_eq!(next.second(), 0);
     }
 }

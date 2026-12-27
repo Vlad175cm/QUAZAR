@@ -1,139 +1,155 @@
-# QUAZAR
+# QUAZAR — Pixel Edition
 
-**An immersive 3D universe for your personal knowledge — built entirely in Rust for Linux, offline by design.**
+**Your personal universe — a pixel-art knowledge cosmos around a living black hole. Built entirely in Rust for Linux, offline by design.**
 
-QUAZAR turns your notes, journals, tasks, plans and projects into a living star field around a Gargantua-inspired black hole. There are no permanent sidebars, dashboards or navigation bars: the black hole is the control center, documents are stars, projects are planets, events are comets, dates form a hidden-until-needed Temporal Space, and everything else appears only when you ask for it.
+QUAZAR turns notes, journals, tasks, calendars, projects and missions into a hand-crafted 2D pixel universe. A glowing pixel black hole sits at the centre; documents are stars, projects are planets, constellations gather related notes, events fly as comets, and dates form a Temporal Space that appears only when you open the calendar. The interface is drawn on a **720×450 logical pixel canvas scaled ×2 with nearest-neighbour pixels** — ornate dark-indigo windows with violet/gold pixel frames (Stardew Valley warmth + Dead Cells contrast) and octagonal buttons around the singularity, following the concept art in `~/Downloads`.
 
-The interface, errors and documentation are intentionally in English only. Dates use International English (`26 Dec 2026`, 24-hour time, week starting Monday).
-
----
-
-## Screenshots
-
-All screenshots are captured from the release build at 1440×900 (fresh isolated data directory, `--demo` showcase universe).
-
-| First launch — only the singularity | Demo universe |
-|---|---|
-| ![First launch](docs/screenshots/01-first-launch.jpg) | ![Home](docs/screenshots/02-home.jpg) |
-
-| Radial menu around the black hole | Floating Markdown editor |
-|---|---|
-| ![Radial menu](docs/screenshots/03-radial-menu.jpg) | ![Editor](docs/screenshots/04-editor.jpg) |
-
-| Rendered Markdown preview | Search that flies the camera |
-|---|---|
-| ![Preview](docs/screenshots/05-editor-preview.jpg) | ![Search](docs/screenshots/07-search.jpg) |
-
-| Calendar | Day view over Temporal Space |
-|---|---|
-| ![Calendar](docs/screenshots/08-calendar.jpg) | ![Day](docs/screenshots/09-day.jpg) |
-
-| Cinematic lock screen | Settings |
-|---|---|
-| ![Lock screen](docs/screenshots/15-lock-screen.jpg) | ![Settings](docs/screenshots/13-settings.jpg) |
-
-More views: [task metadata editor](docs/screenshots/06-editor-task.jpg) · [missions](docs/screenshots/10-missions.jpg) · [planetary systems](docs/screenshots/11-projects.jpg) · [universes](docs/screenshots/12-universes.jpg) · [security settings](docs/screenshots/14-settings-security.jpg) · [shortcuts](docs/screenshots/16-shortcuts.jpg).
+There are no permanent sidebars, dashboards or navigation bars. The black hole is the control centre; everything else appears when you ask for it. The interface and documentation are English-only.
 
 ---
 
 ## Highlights
 
-- **Gargantua black hole** — analytic gravitational lensing, photon ring, turbulent accretion disk with Doppler asymmetry, lensed arcs, HDR bloom and filmic tone mapping in a custom `wgpu` renderer. Ships with four palettes: Gargantua (gold), Quasar (blue), Crimson, Monochrome.
-- **First launch is just the black hole** — an empty universe shows only the singularity and the subtle hint “Click the singularity”. Cosmic background stars and nebulae emerge as your knowledge base grows; new empty universes start dark again.
-- **Radial menu around the black hole** — New Note, New Journal, New Plan, New Task, New Event, Calendar, Search, Missions, Projects, Universes, Settings. No always-visible panels.
-- **Stars are documents** — hover a star for title, type and preview; click it and the camera flies in cinematically, opens a translucent floating editor, and returns to the exact previous camera pose when closed.
-- **Free spaceflight camera** — orbit, pan, zoom, WASD/QE movement, Shift boost, inertia, smooth flights; travel as far from the black hole as you like (up to 4000 units, with no boundaries).
-- **Markdown documents** — source editor with toggleable rendered preview: headings, lists, clickable checklists, tables, code blocks, quotes, images from attachments, and `[[Wikilinks]]` with backlinks. Eleven document types: note, journal, diary, event, task, plan, project, mission, knowledge, list, attachment document.
-- **File-first storage** — every document is a `.md` file with YAML frontmatter; SQLite + FTS5 is only a rebuildable index. Your vault remains readable outside QUAZAR.
-- **Full task system** — statuses, priorities, deadlines, scheduled dates, checklist subtasks, recurring tasks (daily/weekly/monthly/yearly with intervals and end dates), reminders, project links.
-- **Calendar and daily planner** — Monday-first month grid, events with start/end, all-day support, locations, reminders and recurrence, upcoming events, clickable dates, lazy daily journal and plan documents, quick task assignment.
-- **Temporal Space** — a band of date stars below the black hole, hidden until you first open Calendar. Past and future occupy different sides and colours; today has a golden ring; events appear as comets near their date.
-- **Search that moves the camera** — full-text search with type filters. Choosing a result flies the camera to the star and highlights its gravitational links; a second Enter or click opens it.
-- **Gravitational connections** — `[[wikilinks]]` become glowing lines between stars; selecting or hovering a document highlights its connected stars and lines. Renaming a document rewrites links across the vault.
-- **Constellations** — custom groups with coloured connecting lines, a Sculta beacon and a floating label; deleting a constellation never deletes documents.
-- **Planetary systems** — every project is a Sculta planet in orbit around the black hole; documents assigned to the project cluster around its planet. Completing a project triggers a supernova.
-- **Missions** — objectives with editable stages, progress bars and a dedicated overlay.
-- **Many universes** — independent vault folders, indexes, palettes, trash and backups. Switch universes from the black hole; each empty universe begins with only a black hole.
-- **Living visual effects** — a ring of light when a new star is born, supernovae, approaching-deadline pulses, optional idle dimming of long-unopened stars (30 days by default), a new-year event, and a “Reduce motion” mode.
-- **Cinematic app lock** — optional Argon2-protected lock screen with a slowly orbiting black hole, glass password prompt, red pulse/shake on “Access denied”, and a smooth camera return after unlock. Triggers on launch, `Ctrl+L`, or idle timeout (5/15/30/60 min).
-- **Original audio** — embedded, offline, 60-second seamless dark ambient loops (“Gargantua” and “Event Horizon”) plus ten cosmic sound effects; volume/mute controls in Settings. Original generated audio only — no copyrighted tracks.
-- **Sculta 3D models** — all polygonal models (terran and ringed planets, comet, constellation beacon, portal station, emblem) are generated from parametric `.sculta` sources with Sculta 0.4.7 and embedded as GLB. A black-hole app icon with PNG/SVG variants is included.
-- **Strictly offline** — no HTTP client, no listening sockets, no telemetry, no update checks, no cloud or mobile sync, and no AI features.
+- **True pixel presentation** — 720×450 logical canvas ×2 nearest-neighbour scaling; pixel fonts (Press Start 2P, Silkscreen, Pixelify Sans — all OFL), pixel-art sprites and icons generated by deterministic scripts; no anti-aliased 3D or blur.
+- **Living pixel black hole** — custom pixel-art Gargantua with orange/gold accretion disk, photon ring and violet swirls, surrounded by parallax layers of twinkling stars, nebula clouds and drifting asteroids that grow richer as your universe fills.
+- **First launch is only the singularity** — an empty universe shows only the pixel black hole and the hint “Click the singularity”. After the first click the light HUD fades in: logo + QUAZAR + “Your personal universe”, local clock and date, pixel key-cap hints and a tiny planet emblem.
+- **8-button radial menu around the black hole** — New Note, Calendar, Tasks, Search, Universes, Missions, Projects, Settings arranged as octagonal pixel buttons like the concept art. **New Note** opens a compact submenu: Note, Journal, Plan, Task, Event, Diary, Knowledge, List.
+- **2D free-flight space** — pan with WASD/arrows or mouse drag, wheel zoom in crisp quantized steps anchored at the cursor, Home to fly back; travel infinitely far across parallax space; smooth cinematic flights to stars and back.
+- **Every knowledge feature preserved in pixel form** — 11 document types, Markdown source editor + rendered preview, tasks, calendar and Day planner, Temporal Space, full-text search with camera flight, wikilinks and backlinks, constellations, project planets, missions, many universes, settings, lock screen and visual effects.
+- **Stars are documents** — hover for a pixel tooltip (title, type, preview, pointing cursor); click to fly to the star and open a floating pixel editor; closing returns to the exact previous camera pose.
+- **Markdown editor** — source mode with cursor editing and autosave, plus toggleable preview: headings, lists, clickable checkboxes, tables, code blocks, quotes, internal `[[wikilinks]]`, and attachment images. Details tab edits metadata for every type: tags, project, constellation, attachments, backlinks, task status/priority/due/scheduled/recurrence/reminders, event times/all-day/location/recurrence, project progress/completion, mission stages.
+- **Tasks window** — open tasks grouped Overdue / Today / Upcoming / No date, priority markers, quick add, one-click completion and edit.
+- **Calendar & Day** — Monday-first pixel month grid with event/task markers, upcoming list, clickable dates; Day window with events, tasks, inline task add, lazy daily Journal and Plan editors.
+- **Temporal Space** — hidden until Calendar/Day is first opened; date stars run below the black hole from past (left) to future (right), today wears a golden ring, events appear as comets near their date.
+- **Search that moves the camera** — FTS5 palette with type filter; Enter flies to the star and highlights its gravitational links; a second Enter or Open flies in and edits.
+- **Gravitational connections & constellations** — wikilinks become pixel lines; selecting/hovering highlights connected stars and links. Constellations get chain lines, a sparkle beacon and a pixel label.
+- **Planetary systems & missions** — every project is a pixel planet (terran/ringed/ice) with member stars around it; completing a project triggers a pixel supernova. Missions track editable stages with progress bars.
+- **Many universes** — independent vault folders, indexes, palettes, trash and backups; switch universes from the radial menu with a portal flash.
+- **Pixel effects** — star-birth sparkles, supernova bursts, deadline pulses, optional idle dimming (30 days by default), new-year celebration, portal flash, reduced-motion mode.
+- **Cinematic pixel lock screen** — optional Argon2-protected full-screen lock with a drifting cosmic backdrop, ornate QUAZAR card, masked password field, `Unlock` / `Quit`; wrong password shakes the card and flashes red, unlock returns the camera. Triggers on launch, `Ctrl+L`, and idle timeout.
+- **New chiptune audio** — original pixel/16-bit ambient loops (`ambient_singularity` cozy arpeggios, `ambient_nebula` darker synth pulse) and 13 8-bit sound effects, all generated by script; master/music/SFX volume and mute in Settings. Graceful fallback without an audio device.
+- **Reliable and well-behaved** — single-instance lock (no stacked duplicate windows), clean process exit on window close (no leftover processes or stuck focus), and a click pipeline tested with real pointer input.
+- **Strictly offline** — no HTTP client, no listening sockets, no telemetry, no update checks, no cloud/mobile sync, no AI features.
+
+**Version 0.2.0 — Pixel Edition.** 196 automated tests (116 core + 80 pixel client), Clippy `-D warnings` clean, 60 FPS on the target Intel HD 6000 at 1440×900 (logical 720×450, scale ×2).
+
+---
+
+## Screenshots
+
+Screenshots are captured from the release build at 1440×900 (720×450 logical pixels ×2), using fresh isolated data directories (`--demo` showcase universe where applicable).
+
+| First launch — only the pixel singularity | Pixel cosmos with HUD |
+|---|---|
+| ![First launch](docs/screenshots/01-first-launch.jpg) | ![Home](docs/screenshots/02-home.jpg) |
+
+| 8-button radial menu around the black hole | New Note submenu (8 document types) |
+|---|---|
+| ![Radial menu](docs/screenshots/03-radial-menu.jpg) | ![New menu](docs/screenshots/04-new-menu.jpg) |
+
+| Pixel Markdown editor (source) | Rendered Markdown preview |
+|---|---|
+| ![Editor source](docs/screenshots/05-editor-source.jpg) | ![Editor preview](docs/screenshots/06-editor-preview.jpg) |
+
+| Task details: dates, recurrence, reminders | FTS5 search palette |
+|---|---|
+| ![Editor task](docs/screenshots/07-editor-task.jpg) | ![Search](docs/screenshots/08-search.jpg) |
+
+| Calendar | Day view over Temporal Space |
+|---|---|
+| ![Calendar](docs/screenshots/09-calendar.jpg) | ![Day](docs/screenshots/10-day.jpg) |
+
+| Tasks grouped Overdue / Today / Upcoming | Missions with progress bars |
+|---|---|
+| ![Tasks](docs/screenshots/11-tasks.jpg) | ![Missions](docs/screenshots/12-missions.jpg) |
+
+| Planetary Systems (projects) | Universes |
+|---|---|
+| ![Projects](docs/screenshots/13-projects.jpg) | ![Universes](docs/screenshots/14-universes.jpg) |
+
+| Settings | Security & lock |
+|---|---|
+| ![Settings](docs/screenshots/15-settings.jpg) | ![Security](docs/screenshots/16-settings-security.jpg) |
+
+| In-app Help card (F1) | Pixel lock screen |
+|---|---|
+| ![Help](docs/screenshots/17-help.jpg) | ![Lock screen](docs/screenshots/18-lock-screen.jpg) |
 
 ---
 
 ## Quick start
 
-Requirements: Linux x86_64 (tested on Arch Linux with Wayland `vlswm`, Intel HD Graphics 6000, and XWayland fallback), a recent stable Rust toolchain, Vulkan or OpenGL drivers, and the usual `eframe`/`winit`/`rodio` system libraries (`wayland`, `libxkbcommon`, ALSA/PipeWire; `pkg-config` and a C compiler for the bundled SQLite build). Crates are fetched from crates.io at build time; the built application makes **zero** network requests.
+Requirements: Linux x86_64 with X11/XWayland (macroquad renders through X11; on this machine XWayland is available via `DISPLAY=:1`), OpenGL 3.3-capable drivers (Intel HD 6000 works), a recent stable Rust toolchain, and the usual audio libraries (ALSA/PipeWire).
 
 ```bash
 cd ~/QUAZAR
 cargo build --release
-./target/release/quazar                 # fullscreen borderless (default)
-./target/release/quazar --windowed      # 1440×900 window
+./target/release/quazar                 # 1440×900 window (default), fills a 1440×900 screen
+./target/release/quazar --fullscreen    # borderless fullscreen (F11 toggles at runtime)
 ./target/release/quazar --no-audio      # never open the audio device
 ```
 
-Install the binary, desktop entry and icons into `~/.local`:
+Install the binary, desktop entry and pixel icons into `~/.local`:
 
 ```bash
-make install      # binary in ~/.local/bin/quazar, desktop file + icons in ~/.local/share
+make install    # binary ~/.local/bin/quazar, desktop entry, 512/256/128 PNG icons
 ```
 
-### Development and testing flags
+### Command-line options
 
-| Flag | Purpose |
+| Option | Purpose |
 |---|---|
-| `--windowed` | 1440×900 window instead of fullscreen |
-| `--no-audio` | Do not open an audio output device |
-| `--demo` | On an empty current universe, seed 36 showcase documents (all types, projects, mission, constellation, events, tasks, journal, attachments) |
-| `--scenario <name>` | Testing aid: open a state at startup (`radial`, `search`, `calendar`, `day`, `missions`, `projects`, `universes`, `settings`, `editor`, `help`) |
-| `--screenshot <path>` | Render for `--screenshot-delay` seconds, save the frame to PNG and exit |
-| `--screenshot-delay <secs>` | Delay before screenshot (default 3.5) |
+| `--windowed` / `--fullscreen` | Start windowed (default 1440×900) or fullscreen; `F11` toggles |
+| `--no-audio` | Disable music and sound effects |
+| `--demo` | On an empty current universe, seed 36 showcase documents (all types, projects, missions, constellation, events, tasks, journal, attachments) |
+| `--scenario <name>` | Development/QA aid: open a UI state at startup — `radial`, `new_menu`, `search`, `calendar`, `day`, `tasks`, `missions`, `projects`, `universes`, `settings`, `settings_security`, `editor`, `editor_preview`, `editor_task`, `help` |
+| `--screenshot <path>` + `--screenshot-delay <secs>` | Capture the window to PNG after a delay and exit (default 2.6 s) |
+| `--version`, `--help` | Version / help |
 
-Example isolated demo run (never touches real user data):
+Example isolated demo screenshot (never touches real user data):
 
 ```bash
-export XDG_CONFIG_HOME=/tmp/quazar-demo/config XDG_DATA_HOME=/tmp/quazar-demo/data \
-       XDG_STATE_HOME=/tmp/quazar-demo/state XDG_CACHE_HOME=/tmp/quazar-demo/cache
+export XDG_CONFIG_HOME=/tmp/quazar-px/config XDG_DATA_HOME=/tmp/quazar-px/data \
+       XDG_STATE_HOME=/tmp/quazar-px/state XDG_CACHE_HOME=/tmp/quazar-px/cache
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
-./target/release/quazar --windowed --demo --scenario radial \
-  --screenshot /tmp/quazar-radial.png --screenshot-delay 4
+./target/release/quazar --no-audio --demo --scenario radial \
+  --screenshot /tmp/quazar-radial.png --screenshot-delay 2.5
 ```
+
+Only one instance runs at a time (a lock file lives in `$XDG_RUNTIME_DIR/quazar.lock`); launching a second copy prints a message and exits without opening a window.
 
 ---
 
 ## Controls
 
-The full reference is in [`docs/SHORTCUTS.md`](docs/SHORTCUTS.md). The essentials:
+Full reference: [`docs/SHORTCUTS.md`](docs/SHORTCUTS.md) and the in-app `F1` card.
 
-- **Left-drag** empty space to orbit · **wheel** zoom · **middle-drag / Shift+drag** pan · **WASD/QE** move · **Shift** boost · **Space** brake · **Home** return to the home view.
-- **Click the black hole** for the radial menu. **Hover** a star for its preview; **click** it to fly in and open the editor.
-- **Esc** closes the topmost thing. **F3** toggles diagnostics; **F1** shows shortcut help; **F11** toggles fullscreen.
-- **Ctrl+E** toggles Markdown source/preview; **Ctrl+S** saves immediately; **Ctrl+F** or `/` opens search; **Ctrl+L** locks the interface when a password is set.
+- **Click the singularity** → radial menu around the black hole. `Esc` or click outside closes the submenu first, then the menu.
+- **WASD / arrows** move the camera (hold `Shift` to go faster) · **drag** empty space to pan · **mouse wheel** zooms in quantized steps anchored at the cursor · **Home** flies back to the black hole.
+- **Hover** a star/planet/comet for a pixel tooltip; **click** it to fly over and open the editor.
+- **F1** help · **F3** diagnostics · **F11** fullscreen · **Esc** closes the topmost layer / returns · **Enter** opens the selected search result.
+- **Editor:** `Ctrl+E` source ↔ preview, `Ctrl+S` save now; clicking a preview checkbox toggles the Markdown task item; clicking a `[[Wikilink]]` opens or creates the linked note.
+- **Ctrl+F** or `/` opens search (when not typing) · **Ctrl+L** locks the interface if a password is set.
+- **Calendar/Day:** left/right arrows switch days in Day when not typing.
 
 ---
 
 ## Data, privacy and security
 
-QUAZAR is file-first and offline. By default:
+QUAZAR remains **file-first and offline** — the pixel client still uses the same reviewed `quazar-core` vault engine.
 
 | Path | Contents |
 |---|---|
-| `~/.config/quazar/config.toml` | Settings, current universe, volumes, quality, optional password hash |
-| `~/.local/share/quazar/vaults/<universe>/` | One universe: `docs/*.md`, `attachments/`, `.trash/`, `backups/`, `index.sqlite`, `universe.toml` |
-| `~/.local/state/quazar/` | `quazar.log`, UI-only `ui_state.json`, crash logs |
-| `~/.cache/quazar/` | Caches |
+| `~/.config/quazar/config.toml` | Settings, current universe, volumes, palette, optional Argon2 password hash |
+| `~/.local/share/quazar/vaults/<universe>/` | One universe: `docs/*.md` + YAML frontmatter, `attachments/`, `.trash/`, `backups/`, `index.sqlite`, `universe.toml` |
+| `~/.local/state/quazar/` | UI-only `ui_state.json` (hint flag, last seen year, camera pose) and technical log path |
+| `~/.cache/quazar/` | Reserved for caches |
 
-The project source in `~/QUAZAR` contains no personal data. You can choose another vault root in `config.toml`.
-
-Security properties and explicit limits:
-
-- **No network code and no external launchers**: no HTTP client, no listening sockets, no telemetry, no update check; QUAZAR never opens external programs or links, and external links/images in Markdown are displayed as inert text/placeholders. Reminders are delivered inside the app (toast + pulsing star), not through desktop notifications.
-- **Markdown is never executed**: raw HTML is escaped, remote images are never fetched, link schemes are allowlisted.
-- **Attachments**: allowlist only (`png`, `jpg`, `jpeg`, `webp`, `gif`, `pdf`, `txt`, `md`, `csv`, `json`), max 25 MB, max 20 per document, rejects symlinks, path traversal, executables and SVG/HTML/JS.
-- **Atomic saves and backups**: every write goes through a temp file + `sync_all` + rename; if no backup exists from the last 24 hours, a zip snapshot is created automatically at startup (7 newest daily + up to 4 older weekly keepers), and old snapshots beyond that policy are pruned. Manual “Backup now” lives in Settings → Data and in Universes. A corrupt `index.sqlite` is automatically deleted and rebuilt from Markdown.
-- **The password lock is an interface lock, not disk encryption.** The password is stored only as an Argon2id PHC hash in `config.toml`; vault files remain plain Markdown readable outside QUAZAR. Use OS permissions and full-disk encryption if you need at-rest confidentiality.
+- **No network code and no external launchers:** no HTTP client, no listening sockets, no telemetry, no update checks, no `xdg-open`; external links and remote images in Markdown are never fetched or opened. Reminders are in-app (toast + pulsing star).
+- **Markdown safety:** raw HTML is shown as plain text, remote images are never fetched, link schemes are allowlisted.
+- **Attachments:** allowlist only (`png`, `jpg`, `jpeg`, `webp`, `gif`, `pdf`, `txt`, `md`, `csv`, `json`), max 25 MB, max 20 per document (64 MiB import budget), rejects symlinks, path traversal, executables and SVG/HTML/JS.
+- **Atomic saves & backups:** temp file + `sync_all` + rename; at startup, when the newest backup is older than 24 hours, a zip snapshot is created and older snapshots are pruned to the newest 7 daily + up to 4 older weekly keepers (configurable with “Daily automatic backups”); a corrupt `index.sqlite` is rebuilt from Markdown automatically.
+- **The password lock protects the interface, not the disk.** The password is stored as an Argon2id PHC hash; vault files remain plain Markdown readable outside QUAZAR. Use OS permissions and full-disk encryption for at-rest confidentiality.
 - **Logs** never contain document titles, bodies, note URLs or password hashes.
 
 More details: [`docs/DATA_FORMAT.md`](docs/DATA_FORMAT.md).
@@ -144,68 +160,81 @@ More details: [`docs/DATA_FORMAT.md`](docs/DATA_FORMAT.md).
 
 ```text
 ~/QUAZAR/
-├── Cargo.toml                  workspace (quazar-core + quazar-app)
+├── Cargo.toml                     workspace: quazar-core + quazar-app
 ├── crates/
-│   ├── quazar-core/            headless core: model, Markdown, vault, FTS5 index, tasks,
-│   │                           calendar, links, search, trash, attachments, backups,
-│   │                           import/export, config + Argon2 lock, demo seed (116 tests)
-│   └── quazar-app/             eframe 0.31 + egui + wgpu 24 application:
-│                               renderer, WGSL shaders, camera, audio, layout, UI, lock screen
-│                               (76 tests, including pure helpers, backup rotation, failure paths)
+│   ├── quazar-core/               headless file-first vault engine (kept from 0.1.0; 116 tests)
+│   │                              Markdown/YAML, SQLite FTS5, tasks/recurrence/DST, calendar,
+│   │                              links, attachments, constellations, backup/restore, Argon2, demo seed
+│   └── quazar-app/                Pixel Edition client (macroquad 0.4.16, 2D, custom pixel widgets)
+│       ├── src/main.rs            CLI, single-instance lock, window config, macroquad loop
+│       ├── src/app.rs             state, input/click pipeline, camera flights, effects, lock, backups
+│       ├── src/gfx.rs             720×450 render target → nearest ×2 blit, fonts, pixel widgets,
+│       │                          octagonal buttons, ornate 9-slice window frames, text input, scroll
+│       ├── src/assets.rs          embedded fonts/sprites/icons/audio (include_bytes!)
+│       ├── src/camera.rs          2D pan/zoom/flights, quantized zoom steps, parallax helpers
+│       ├── src/input.rs           logical mouse mapping, click/hit-test helpers, keyboard & text input
+│       ├── src/world.rs           2D deterministic layout, parallax sky, temporal band, picking
+│       ├── src/scene.rs           drawing the pixel cosmos: stars, links, planets, comets, effects
+│       ├── src/audio.rs           macroquad audio: 2 chiptune loops + 13 SFX, volume/mute
+│       ├── src/format.rs          dates (International English), parsing, checklists, hex colors
+│       ├── src/markdown_view.rs   pulldown-cmark → pixel preview blocks
+│       ├── src/backup_rotation.rs daily auto-backup + 7 daily / 4 weekly retention
+│       ├── src/effects.rs         pixel particles/rings for births, supernovae, portal
+│       ├── src/ui/                hud, radial, editor, preview, search, calendar/day, overlays,
+│       │                          settings, lock
+│       └── README.md              client architecture, controls, CLI, testing
 ├── assets/
-│   ├── models/                 6 Sculta .sculta sources + .glb + previews
-│   ├── audio/                  2 ambient loops + 10 SFX (original, generated)
-│   └── icons/                  black-hole icon (512/256/128 PNG + SVG)
-├── scripts/                    reproducible generators (models, audio, icon, notices)
-├── docs/                       plan, questionnaire, architecture, data format, shortcuts, screenshots
-├── Makefile, quazar.desktop    install/uninstall + desktop entry
+│   ├── fonts/                     Press Start 2P, Silkscreen, Pixelify Sans (+ OFL texts)
+│   ├── sprites/                   pixel black hole, planets, comet, asteroids, nebulae, sparkle, logo
+│   ├── icons/                     43 pixel 16×16 icons + QUAZAR 512/256/128 app icons
+│   ├── audio/                     ambient_singularity.wav, ambient_nebula.wav + 13 SFX
+│   └── README.md                  palette, file specs, provenance, regeneration
+├── scripts/
+│   ├── generate_pixel_assets.py   deterministic pixel sprites + icons
+│   ├── generate_pixel_audio.py    deterministic chiptune loops + SFX
+│   ├── verify_pixel_assets.py     606 asset checks
+│   ├── build_assets.sh            regenerate + verify all assets
+│   └── generate_notices.py        refresh THIRD_PARTY_NOTICES.md
+├── docs/                          plan, pixel-redesign plan, architecture, data format, shortcuts,
+│                                  screenshots
+├── Makefile, quazar.desktop       install / uninstall + desktop entry
 └── README.md, CHANGELOG.md, THIRD_PARTY_NOTICES.md
 ```
 
-Architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Core API: [`crates/quazar-core/API.md`](crates/quazar-core/API.md). Implementation plan and requirements answers: [`docs/plans/`](docs/plans/).
-
-### How the 3D and UI cooperate
-
-- The 3D scene is rendered offscreen in HDR by a custom renderer (`crates/quazar-app/src/render/`): the black hole shader, Sculta GLB planets/comets/beacons, additive stars and link lines, a 4-level bloom pyramid, then ACES tone mapping into an LDR texture that is composited into the egui frame.
-- `egui` draws all interaction surfaces — radial menu, floating document window, search palette, calendar/day view, overlays, settings and lock screen — on top of the 3D frame. Nothing persistent is drawn unless the user opens it.
-- Dynamic resolution keeps 3D rendering at 60 FPS on the target Intel HD 6000 at 1440×900 on High: the internal 3D resolution scales between 67% and 100% while egui and the final composite remain at native resolution.
-- The audio engine uses `rodio` with embedded WAV data; if no audio device is available, the app simply disables sound and keeps running.
+Architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Core API: [`crates/quazar-core/API.md`](crates/quazar-core/API.md). Plans & requirements answers: [`docs/plans/`](docs/plans/). Pixel redesign decisions: [`docs/plans/2026-12-27-pixel-redesign.md`](docs/plans/2026-12-27-pixel-redesign.md).
 
 ---
 
 ## Development
 
 ```bash
-make check          # cargo fmt --check + clippy -D warnings + cargo test --workspace
-cargo test -p quazar-core
-cargo test -p quazar
+make check                                # cargo fmt --check + clippy -D warnings + tests
+cargo test -p quazar-core                 # 116 tests
+cargo test -p quazar                      # pixel client tests (80)
 cargo build --release -p quazar
-python3 scripts/verify_assets.py          # validate GLBs, WAVs, icon
-bash scripts/build_all.sh                 # regenerate all assets (Sculta, audio, icon)
+./scripts/build_assets.sh                 # regenerate & verify all pixel art / audio (numpy + Pillow)
 python3 scripts/generate_notices.py       # refresh THIRD_PARTY_NOTICES.md
-printf '%s' 'password' | cargo run -p quazar-core --example hash_password
+printf '%s' 'password' | cargo run -q -p quazar-core --example hash_password
 ```
 
-Requirements for regenerating assets: `sculta` 0.4.7 in `PATH`, Python 3 with numpy and Pillow. The audio loops and SFX are deterministic; no copyrighted samples are used.
+The old 3D renderer (eframe/egui/wgpu, WGSL shaders, Sculta GLB models, 3D audio) was removed in the Pixel Edition redesign; it remains only in git history (commit `373aa6b`). No 3D or Sculta code is compiled or shipped in the current tree.
 
 ---
 
-## Known limitations (v1)
+## Known limitations
 
-- Markdown editing is **source + togglable preview**, not a WYSIWYG/live-preview editor like Obsidian.
-- The app-level password protects only the interface; it does not encrypt the vault on disk.
-- No plugins, custom scripts, user themes, persistent per-document version history, or multiple simultaneous document windows.
-- Search is full-text (prefix matching) across the current universe; no fuzzy search or search across all universes at once.
-- The interface and documentation are English-only; dates use International English formats.
-- No AI/LLM features, no cloud or mobile sync, no analytics, no auto-update, no ICS/Notion import, no AppImage/Flatpak/DEB/PKGBUILD packaging (release binary + `make install` only).
-- Reminders are in-app only (toast + pulsing star); desktop notifications via D-Bus are not wired up. External links/attachments are never opened in external apps.
-- Trash items stay restorable until you press “Empty trash” in Settings → Data; there is no automatic age-based trash purge. A full-universe backup restore is available in the core API (`restore_backup`) and tested, but Settings lists backups and creates them without a one-click restore button in v1.
-- Screen-reader support is not a v1 guarantee (keyboard navigation, focus, reduced motion, contrast and UI scaling are implemented; egui/AccessKit integration is best-effort).
-- In the rare case that neither Vulkan nor OpenGL is available, QUAZAR shows a clear error instead of a 2D fallback.
-- Rendered 3D models are art-directed procedural assets; Sculta studio previews (white background) differ from the in-app lighting.
+- The lock screen password protects the interface only; it does not encrypt vault files on disk.
+- No WYSIWYG editor (Markdown source + preview), no plugins/custom scripts, no persistent per-document version history, no multiple simultaneous document windows.
+- Search is full-text prefix matching in the current universe; no fuzzy search or cross-universe search.
+- Reminders are in-app (toast + pulsing star), not desktop notifications; trash is emptied manually in Settings (no automatic age-based purge); full zip backup restore is available in the core API and tests, not as a Settings button (use Markdown export/import in the UI).
+- Interface and documentation are English-only.
+- Audio loops/SFX were validated by metrics and seam analysis, not auditioned by ear.
+- Pixel fonts use a 720×450 logical canvas; at window sizes that are not multiples of 720×450 the frame is integer-scaled and letterboxed.
+- No AI/LLM features, no cloud/mobile sync, no analytics, no auto-update, no ICS/Notion import, no AppImage/Flatpak/DEB/PKGBUILD packaging (release binary + `make install`).
+- Wide tables in Markdown preview scroll horizontally inside the editor; very long code lines wrap within the preview panel.
 
 ---
 
 ## License
 
-This is a private project; no public license has been chosen. Third-party crates and assets are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+Private project; no public license has been chosen. Third-party crates, fonts and asset provenance are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`assets/README.md`](assets/README.md).

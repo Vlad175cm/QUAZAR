@@ -2,8 +2,8 @@
 Type=Application
 Version=1.0
 Name=QUAZAR
-GenericName=Personal Knowledge Universe
-Comment=Immersive 3D personal knowledge, notes, tasks and calendar around a black hole
+GenericName=Pixel Knowledge Universe
+Comment=Your personal universe — a pixel-art knowledge cosmos with notes, tasks, calendar and projects
 Exec=quazar
 Icon=quazar
 Terminal=false

@@ -1,166 +1,438 @@
-# QUAZAR — application crate (`quazar`)
+# QUAZAR Pixel Edition — `quazar-app`
 
-Phase B application: the real, core-driven immersive UI layered on the Phase A
-renderer, camera and audio engines. `quazar-core` owns all data (Markdown vaults,
-SQLite/FTS5 index, config, Argon2 password hash); this crate owns the 3D galaxy
-and the on-demand egui interface.
+`crates/quazar-app` is the **QUAZAR Pixel Edition** client: a 2D pixel-art
+universe for personal knowledge built on top of the headless `quazar-core`
+crate and rendered with **macroquad 0.4.16** (feature `audio` only — no egui,
+wgpu or 3D code).
 
-See `README-PHASE-A.md` for the renderer / camera / audio integration contract.
+* Cargo package: `quazar` (lib `quazar`, binary `quazar`)
+* Rendering: one logical **720×450** canvas, blitted with integer /
+  nearest-neighbour scaling (1440×900 = exact ×2)
+* Data: every document is a Markdown file with YAML frontmatter in the active
+  universe (see `crates/quazar-core/API.md`); SQLite/FTS5 is the rebuildable
+  index. The UI never writes vault files directly — it goes through `Universe`.
+* Assets: fonts, sprites, icons and audio are compiled into the binary with
+  `include_bytes!`; a run needs no asset files next to the executable.
 
-## Layout
+---
 
-```
-crates/quazar-app/
-  Cargo.toml            package `quazar`, lib + bin `quazar`
-  src/main.rs           CLI, window icon, eframe launch
-  src/app.rs            QuazarApp state, scene snapshot builder, picking, flows, frame loop
-  src/layout.rs         deterministic 3D layout (planets, constellations, sectors, Temporal Space, comets)
-  src/format.rs         International English date/time, parsing, hex colors, checklist toggle helper
-  src/ui_state.rs       ui_state.json (hint, last year, camera pose) + lock/idle pure helpers
-  src/theme.rs          dark glass/gold style, vector icons, tracked text, animation
-  src/markdown_view.rs  pulldown-cmark → egui preview (wikilinks, checklists, scrollable tables,
-                        attachment images via image crate: png/jpeg/gif/webp)
-  src/backup_rotation.rs startup auto-backup + pure 7 daily / 4 weekly retention selector
-  src/ui/mod.rs         overlay enum, shared state, glass window helper
-  src/ui/radial.rs      11-item radial menu around the black hole
-  src/ui/editor.rs      floating Markdown editor + metadata for every document type
-  src/ui/search.rs      floating FTS5 search palette
-  src/ui/calendar.rs    Calendar month grid + Day window (events, tasks, lazy journal/plan)
-  src/ui/overlays.rs    Missions, Projects ("Planetary Systems"), Universes, F1 help
-  src/ui/settings.rs    Settings: General, Audio, Security & Lock, Data, Constellations, About
-  src/ui/lock.rs        cinematic lock screen (Argon2 verification via core)
-  src/ui/hud.rs         toasts, first-use hint, tooltip, selection chip, F3 diagnostics, flash
-  src/camera.rs, audio.rs, scene3d.rs, render/**, shaders/**   Phase A engines
-```
-
-## Running
+## Build, run, verify
 
 ```bash
-quazar                         # borderless fullscreen
-quazar --windowed              # 1440x900 window (development / screenshots)
-quazar --no-audio              # do not open an audio output device
-quazar --demo                  # seed the current universe with 36 demo docs if empty
-quazar --scenario <name>       # open a UI state right after startup:
-                               #   radial | search | calendar | day | missions | projects
-                               #   universes | settings | settings_security | editor
-                               #   editor_preview | editor_task | help
-                               #   (unknown names are warned and ignored)
-quazar --screenshot <path>     # request an egui-wgpu screenshot after a delay, save PNG, exit
-quazar --screenshot-delay <s>  # seconds before the screenshot (default 3.5)
-quazar --help | --version
+# from the workspace root (~/QUAZAR)
+cargo build --release -p quazar --offline
+./target/release/quazar                    # windowed 1440×900
+./target/release/quazar --demo --no-audio  # seed the demo universe, silent
+./target/release/quazar --help
+
+# checks
+cargo fmt -p quazar -- --check
+cargo clippy -p quazar --all-targets --offline -- -D warnings
+cargo test -p quazar --offline             # 80 unit tests
+cargo test -p quazar-core --offline        # core suite
+
+# install (repo root Makefile): binary + hicolor icons + quazar.desktop
+make install
 ```
 
-`--scenario` is a development / screenshot aid only. It never bypasses the lock
-screen: startup locking depends solely on the real `config.toml` password hash
-and `lock_on_startup`.
+The app writes only under the XDG directories reported by
+`quazar_core::Paths::discover()`:
 
-## Startup and persistence
+| Path | Content |
+| --- | --- |
+| `<config>/quazar/config.toml` | `AppConfig` (vault root, volumes, password hash, lock/idle settings, …) |
+| `<data>/quazar/vaults/<uuid>/` | universes: `universe.toml`, `docs/*.md`, `attachments/`, `backups/`, `index.sqlite` |
+| `<state>/quazar/ui_state.json` | `hint_seen`, last camera pose (`center`, `zoom`), `year_last_seen` |
+| `$XDG_RUNTIME_DIR/quazar.lock` | single-instance `flock` file containing the owner PID |
 
-- XDG paths via `Paths::discover()`: config `~/.config/quazar/config.toml`,
-  vaults `~/.local/share/quazar/vaults/<uuid>/`, state `~/.local/state/quazar/`.
-- If `config.current_universe` is missing or invalid, the first universe from
-  `Universe::list()` is used; if none exists, `"Main Universe"` (palette
-  `gargantua`) is created and recorded in the config.
-- `roll_over_recurring(now)` runs at startup; a toast reports how many tasks
-  were advanced.
-- Event editing follows core semantics: timed events require `end > start`;
-  all-day events store UTC midnight of local calendar dates and treat the end
-  date inclusively (`start == end` is one day). Converting between timed and
-  all-day uses `format::convert_timed_to_all_day` / `convert_all_day_to_timed`
-  (single-day all-day ↔ 09:00–10:00 local; multi-day ↔ 09:00 first day to 17:00
-  last day). Changing a document's type clears structured metadata the new type
-  does not own (task/event/project/mission, daily_date for non-Journal/Plan).
-- UI-only state `<state_dir>/ui_state.json`: `{ hint_seen, year_last_seen, camera }`
-  where `camera = [target.x, target.y, target.z, yaw, pitch, distance]`
-  (`[f32; 6]`; the brief's `[f32; 5]` sketch listed six components — FOV comes
-  from config). Saved on hint dismissal, year change, lock, flight end and
-  periodically (~5 s) / on exit.
-- An empty first launch renders only the black hole plus a fading-in
-  `"Click the singularity"` line (`star_density = 0`, no portal station, no
-  panels). Clicking the black hole marks the hint as seen and opens the radial
-  menu.
-- Reminders are polled once per second (`due_reminders` → `mark_reminder_fired`
-  → toast `"Reminder: …"` + star pulse). A year change at startup triggers a
-  portal flash, a burst and the toast `"A new year begins — <year>"`.
-- **Automatic backups** (`config.backup_enabled`, default on): at startup, if
-  there is no backup or the newest one is older than 24 h, a snapshot is
-  written with `Universe::backup_now()`. Retention (`src/backup_rotation.rs`,
-  `backups_to_prune`) keeps the newest 7 backups plus the newest backup of each
-  of up to 4 older ISO weeks (7 daily + 4 weekly); older files are removed only
-  when they are direct children of `backups_dir()`. Failures are logged as
-  warnings. Settings → Data has a "Daily automatic backups" toggle.
+For isolated runs (tests, e2e, screenshots) point `XDG_CONFIG_HOME`,
+`XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` and `XDG_RUNTIME_DIR` at a
+temporary directory. If the isolated runtime dir is used on Wayland, link the
+compositor socket (`wayland-0`) and, for audio, the PipeWire/Pulse socket
+(`pulse`) into it.
+
+---
+
+## Architecture
+
+```
+crates/quazar-app/src/
+  main.rs            CLI parse, quit handling, single-instance lock, macroquad window config
+  lib.rs             run_app(): render target, blit, main loop, screenshot exit, instance lock
+  cli.rs             Cli / Scenario parsing (pure, unit-tested) + help text
+  app.rs             QuazarApp: state, frame(), input routing, camera gestures, global keys,
+                     scenarios, autosave, reminders, toasts, diagnostics, exit
+  gfx.rs             palette, embedded fonts, text layout, pixel primitives, ornate panels,
+                     buttons, checkboxes, cycle selectors, sliders, text fields, scrollbars
+  input.rs           ViewportMap (window↔logical), InputFrame snapshot, TextEdit model
+  camera.rs          2D camera: centre + quantized zoom, pan, smooth flights, parallax
+  world.rs           deterministic 2D layout (stars, project planets + member orbits,
+                     constellations, comets, date stars, Temporal axis), hit testing
+  scene.rs           draws the world: parallax nebula/star layers, black hole, links,
+                     stars, planets, comets, date stars, hover tooltip, effects
+  effects.rs         transient effects (star birth, supernova, portal, New Year, pulse/fade)
+  assets.rs          include_bytes! sprites/icons, texture cache, runtime attachment images
+  audio.rs           AudioState: embedded WAV validation/loading, ambient loops, SFX, volumes
+  backup_rotation.rs startup backup + 7 daily / 4 weekly retention (pure selection helpers)
+  format.rs          date/time formatting & parsing, checklist helpers, hex colours
+  markdown_view.rs   Markdown → pixel blocks/inlines AST (pulldown-cmark) for the preview
+  ui/mod.rs          module list
+  ui/hud.rs          logo, QUAZAR, subtitle, clock/date, bottom hint bar, planet emblem
+  ui/radial.rs       radial menu around the black hole (8 octagonal buttons) + "Create new"
+                     submenu (Note, Journal, Plan, Task, Event, Diary, Knowledge, List)
+  ui/editor.rs       document editor window: Write / Details tabs, source/preview, metadata,
+                     structured Task/Event/Project/Mission fields, attachments, backlinks
+  ui/preview.rs      Markdown preview layout: headings, lists, checkboxes, quotes, code,
+                     tables, images, wikilinks, clickable checkboxes/links
+  ui/search.rs       FTS search palette with type filter, results, fly-to / open
+  ui/calendar.rs     month grid (Monday first), upcoming list, Day window (events, tasks,
+                     inline task add, Journal/Plan buffers with debounced autosave)
+  ui/overlays.rs     Tasks, Missions, Planetary Systems (Projects), Universes, Help;
+                     overlay routing and universe switching / demo / backup flows
+  ui/settings.rs     Settings: General, Audio, Security, Data, Constellations, About
+  ui/lock.rs         pixel lock screen: password field, Unlock/Quit, deny shake, unlock flash
+  ui_state.rs        persistent UI state (hint_seen, camera pose, year_last_seen) + helpers
+```
+
+### Frame pipeline (`lib.rs::run_app`)
+
+1. `QuazarApp::new(cli)` opens the vault (`Universe::open`/`create`), applies
+   config, runs `roll_over_recurring`, optional `--demo` seeding, the startup
+   backup and loads `ui_state.json`.
+2. `Fonts::load()` + `Assets::load()` decode the embedded fonts/textures.
+3. `AudioState::load()` runs after the first window frame (or
+   `AudioState::disabled` for `--no-audio`).
+4. A **720×450** `render_target` (nearest filter) and a logical `Camera2D`
+   covering `(0..720, 0..450)` are created.
+5. Every frame:
+   * `ViewportMap::from_window(screen_width(), screen_height())` computes the
+     largest integer scale that fits the window (≥ 1; fractional only if the
+     window is smaller than 720×450) and a centred letterbox offset.
+     `InputFrame::capture(&map)` snapshots mouse position in logical
+     coordinates (plus window coordinates), buttons, wheel, keys, modifiers
+     and typed characters.
+   * `QuazarApp::frame(&mut ui)` draws into the logical target (scene → HUD →
+     effects → overlays/editor/radial → tooltip → toasts → diagnostics) and
+     updates state.
+   * The target is blitted to the window with `dest_size = 720*scale ×
+     450*scale` at the letterbox offset, `flip_y`, nearest filtering.
+6. `--screenshot <path>` waits `--screenshot-delay` seconds, saves the window
+   framebuffer as PNG (`get_screen_data().export_png`), saves UI state and
+   exits 0. `--scenario <name>` configures a UI state on the first frame (the
+   lock screen always wins over a scenario).
+
+The app uses `prevent_quit()` so the window-manager close request is handled by
+`QuazarApp::frame` (`is_quit_requested()`) instead of terminating abruptly.
+
+### Logical coordinate system
+
+* Canvas origin is top-left, `+x` right, `+y` down, size `720 × 450`.
+* `ViewportMap::to_logical(win)` = `(win - offset) / scale`; `to_window` is the
+  inverse. At 1440×900 this is simply `÷2`.
+* All widgets, layout constants, click tests and camera maths work in logical
+  coordinates. UI is drawn and processed before the scene, so a press consumed
+  by a window/overlay/radial button never reaches the scene.
+* Scene clicks are press + release without moving more than **4 logical px**;
+  dragging beyond that pans the camera. Wheel zoom is quantized
+  (`0.5, 0.75, 1.0, 1.25, 1.5, 2.0`) and anchored at the cursor.
+
+---
+
+## Pixel toolkit (`gfx.rs`)
+
+### Palette and fonts
+
+`C_VOID`, `C_SPACE`, `C_PANEL`…`C_PANEL_4`, `C_PURPLE`, `C_PINK`, `C_GOLD`,
+`C_PEACH`, `C_ORANGE`, `C_LAVENDER`, `C_RED`, `C_GREEN`, `C_CYAN`, `C_BLUE`,
+`C_VIOLET`, … (deep indigo panels, violet/pink double frames, warm gold accents).
+
+| Role | Font | Typical use |
+| --- | --- | --- |
+| `FontKind::Heading` | Press Start 2P | logo, HUD clock, lock title, Markdown H1 |
+| `FontKind::Label` | Silkscreen Regular | body labels, fields, captions, key hints |
+| `FontKind::LabelBold` | Silkscreen Bold | buttons, window titles, emphasis labels |
+| `FontKind::Body` | Pixelify Sans | editor source, Markdown preview, snippets, lists |
+
+All four fonts are embedded. `Ui::text` / `Ui::text_width` measure with
+`measure_text` and draw with `draw_text_ex` in logical pixels. Two practical
+rules are built in:
+
+* **Body space compensation** — Pixelify Sans has a 0.2 em space that makes
+  running text look glued together. For `FontKind::Body`, `Ui::text` and
+  `Ui::text_width` enforce a minimum space advance of **0.30 em** (drawing
+  word-by-word), and all wrapping, truncation, caret and hit maths go through
+  `text_width`, so layout and rendering stay consistent. `Markdown preview`
+  uses the same measured space per run style (so Press Start 2P headings keep
+  their 1 em spaces).
+* **Button label fitting** — `Ui::fit_label(kind, size, min_size, label,
+  max_w)` shrinks the font step by step down to `min_size` and only falls back
+  to `..` truncation if the label still does not fit. `Ui::button` uses it
+  (min 7 px, Silkscreen), so button labels such as `New Project`,
+  `New Mission` or `Open journal` never show `..`.
+
+### Widgets (`Ui` methods unless noted)
+
+| Item | Behaviour |
+| --- | --- |
+| `panel(rect)` | ornate window body: drop shadow, dark/purple/pink double border, deep indigo fill, gold corner gems + sparkle pixels |
+| `window_frame(rect, icon, title)` | panel + title bar (icon, truncated title) + decorative `− □` + clickable `×` (returns true when `×` is pressed) |
+| `button(rect, label, icon, style, enabled)` | beveled pixel button; styles `Normal`, `Primary`, `Gold`, `Danger`, `Tab`, `TabActive`, `Ghost`; hover/press/disabled palettes; consumes the click even when disabled; label auto-fit |
+| `icon_button(rect, icon, style, enabled)` | square 16×16-glyph button |
+| `oct_button(rect, icon, lines, enabled)` | octagonal radial-menu button with icon + 1–2 label lines (auto-fit), hover glow and press offset |
+| `checkbox(rect, checked, label)` / `checkbox_visual` | 13×13 pixel checkbox + optional label |
+| `cycle_selector(rect, value, enabled)` | `‹ value ›` selector; returns `Some(-1/+1)` when the left/right zone is pressed |
+| `slider(rect, &mut value)` | `− / +` buttons plus clickable track |
+| `text_field(ui, edit, focus, id, rect, placeholder, style, enabled)` | single-line (horizontal scroll) and multiline (word wrap, vertical scroll, wheel, tiny scrollbar) editing; masked mode for passwords; caret blinking; returns `FieldOut { changed, submitted, focused }` |
+| `scroll_region(area, content_h, view_h, &mut offset)` / `scrollbar(...)` | mouse-wheel scrolling clamped to content with a pixel scrollbar |
+| `badge`, `inset`, `divider` | pill badges/tags, dark inset boxes, 1 px dividers |
+| `icon`, `icon_center`, `sprite_center`, `sprite_size` | draw embedded 16×16 icons / pixel sprites at logical sizes |
+
+Pixel primitives: `fill`, `frame`, `oct_bands`, `draw_octagon`,
+`pixel_line_points` (Bresenham), `pixel_line`, `dotted_line`.
+
+`Ui` also tracks one-frame interaction state: `click_consumed` (exactly one
+widget reacts to a press), `click_this_frame` (click SFX), `hover_hand`
+(pointer cursor), `wheel_consumed`.
+
+### Text model (`input.rs::TextEdit`)
+
+`TextEdit` stores UTF-8 text, a byte caret on char boundaries, blink timer,
+scroll offset, `multiline` and `mask` flags. It handles insert / backspace /
+delete / arrows / home / end / up-down (column-preserving) / Enter (newline in
+multiline, submit in single-line), skips control characters, and ignores typed
+characters while `Ctrl`/`Alt` is held so shortcuts do not leak into text.
+Autosave: editor 0.5 s after the last change, Day journal/plan 0.6 s.
+
+---
+
+## Windows and flows
+
+* **First launch** — empty universe: only the pixel black hole and
+  `Click the singularity`; no HUD, no stars. The first click on the black hole
+  sets `hint_seen` in `ui_state.json`, reveals the HUD/world and opens the
+  radial menu.
+* **Radial menu** — 8 octagonal buttons clockwise from the top: `New Note`,
+  `Calendar`, `Tasks`, `Search`, `Universes`, `Missions`, `Projects`,
+  `Settings`; anchored to the black hole and clamped inside the canvas.
+  `New Note` opens the 2×4 creation submenu (Note, Journal, Plan, Task, Event,
+  Diary, Knowledge, List). Clicking outside closes the submenu first, then the
+  ring; `Esc` does the same. Selecting a type creates the document via
+  `Universe::create_doc` and opens the editor.
+* **HUD** — logo, `QUAZAR`, `Your personal universe`, local time and date,
+  bottom control hints (`WASD Move`, `Drag Pan`, `Wheel Zoom`, `Esc Back`)
+  and the small planet emblem. Hidden on the first-launch hint and while
+  locked; hints are hidden while a window/radial is open.
+* **Scene** — deterministic layout (`world.rs`): documents are stars coloured
+  by type and arranged in sectors, projects are planets with member-task
+  orbits, constellations group documents above, events are comets in the
+  Temporal band, dates are stars in Temporal Space (revealed on first opening
+  Calendar/Day: 30 days past … 90 days future, today has a gold ring).
+  Wikilinks/backlinks are 1 px pixel lines; active/hovered documents glow.
+  Hovering shows a pixel tooltip; clicking flies the camera and opens the
+  editor (or Day for a date star). Background: parallax nebulae, 360 stars,
+  asteroid sprites.
+* **Editor** (`ui/editor.rs`, rect 356×400 on the right): title field,
+  `Source / Preview / Save` (plus `Add subtask` for tasks), Markdown source
+  text area or rendered preview (`ui/preview.rs`), `Write / Details` tabs.
+  Details edits type, tags, project, constellation, task fields (status,
+  priority, due, scheduled, repeat frequency/interval/until, reminders,
+  parent/subtasks), event fields (start/end/all-day, location, recurrence,
+  reminders), project status/progress, mission stages, attachments, backlinks
+  and `Move to trash`. Status bar shows saved/unsaved, word count and doc id.
+* **Search** (`Ctrl+F` or `/` when idle) — live FTS5 query, type filter cycle,
+  result rows with type icon, title and excerpt; `Up/Down` move, `Enter`/click
+  flies to the star and highlights it, second `Enter`/`Open` opens the editor;
+  `Esc` closes.
+* **Calendar / Day** — Monday-first 6-week month grid with event dots (violet/
+  pink) and task markers (orange), previous/next/Today, arrow keys, upcoming
+  events list. Clicking a date opens the Day window: events (up to 3 + more),
+  tasks with checkboxes, inline `Add task for this day…`, `+ Event`,
+  `Journal` and `Plan` multiline buffers with debounced autosave and
+  `Open journal` / `Open plan` buttons, `←/→` day switching, `Today` button
+  only when viewing another day, relative badge (`Today`, `Tomorrow`,
+  `Yesterday`) right-aligned to its own width.
+* **Tasks** — quick-add field + `Add`, grouped `Overdue / Today / Upcoming /
+  No date`, checkbox completes (recurring tasks roll to the next occurrence),
+  click row opens the editor.
+* **Missions** — `New Mission` creates and opens a mission; rows show progress
+  bar and done/total.
+* **Planetary Systems (Projects)** — `New Project`; rows show planet sprite,
+  name, status and `n/m tasks done` with mini progress bar.
+* **Universes** — list of vault universes with active badge / `Enter` buttons,
+  new-universe name + palette selector + `Create`, `Create Demo Universe`
+  (36 showcase docs) and `Backup Current`; switching plays the portal flash
+  and switches ambient music.
+* **Settings** — tabs `General`, `Audio`, `Security`, `Data`, `Clusters`,
+  `About`: quality preset, diagnostics checkbox (F3), reduce motion, star
+  dimming; volumes/mute/Test SFX; password set/change/remove with Argon2
+  (`AppConfig::set_password`), idle lock cycle, `Lock now`; backup now,
+  import/export Markdown, rebuild index, trash list/restore/empty; rename/
+  create/delete constellations; version/about info.
+* **Lock screen** — full-screen drifting space background + centred ornate
+  card (`QUAZAR / Event horizon access`, masked password field, `Unlock`,
+  `Quit`). Wrong password: red edge flash, card shake, `Access denied`, field
+  cleared, stays locked. Correct password: `Unlocked` toast, warm edge flash,
+  ambient music resumes and the camera flies back to its pre-lock pose.
+  `Esc` never bypasses the lock. Triggered at startup (password + config
+  `lock_on_startup`), `Ctrl+L`, or idle timeout.
+* **Help (`F1`)** — scrollable controls reference built from `HELP_SECTIONS`.
+* **Diagnostics (`F3` / config)** — FPS/frame time, scale + window size, doc/
+  star/edge counts, camera pose/zoom, audio state.
+* **Backups** — on startup, when enabled and the newest backup is > 24 h old:
+  create a backup and prune to the newest 7 daily + newest backup of up to 4
+  older ISO weeks (`backup_rotation.rs`, pure helpers unit-tested).
+
+---
 
 ## Controls
 
-All shortcuts from `docs/SHORTCUTS.md` are implemented: drag orbit, middle /
-Shift+drag pan, wheel zoom, WASD/QE move (Shift boost, Space brake, Home home),
-star click to fly + open, black-hole click for the radial menu, `Esc` closes one
-layer at a time (radial → overlay → editor → selection), `F11` fullscreen,
-`Ctrl+F` / `/` search, `Ctrl+E` preview, `Ctrl+S` save, `Ctrl+L` lock (or open
-Settings → Security when no password is set), `F1` help, `F3` diagnostics,
-`Enter` on a selected search result opens the editor.
+| Input | Action |
+| --- | --- |
+| Click `Click the singularity` / black hole | Open the radial menu (first click reveals HUD/world) |
+| `WASD` / arrow keys | Pan the camera (hold `Shift` to go faster) |
+| Drag on space | Pan the camera (click without drag = select) |
+| Mouse wheel | Zoom in/out in quantized steps, anchored at cursor |
+| `Home` | Fly back to the black hole |
+| Click star / planet / comet / date | Fly to it and open editor (or Day) |
+| `F1` | Toggle Help window |
+| `F3` | Toggle diagnostics overlay |
+| `F11` | Toggle fullscreen (`--fullscreen` starts fullscreen) |
+| `Ctrl+F` or `/` (when idle) | Open Search |
+| `Ctrl+L` | Lock the interface (when a password is set) |
+| `Ctrl+E` | Toggle Source / Preview in the editor |
+| `Ctrl+S` | Save the editor now |
+| `Esc` | Close topmost window / submenu / deselect + fly back; ignored on the lock screen |
+| `Enter` (star highlighted) | Open the selected document in the editor |
+| Lock screen | Type password, `Enter` submit, `Tab` move focus (password → Unlock → Quit) |
 
-## Scene model
+---
 
-- Palette from `universe.meta.palette`; `star_density = 1 - exp(-docs / 40)`
-  capped at `0.85` (`0` for an empty universe; at least `0.58` while locked).
-- Projects → Sculta planets on a narrow back arc within ±0.62 rad (radius
-  29–31.5, y 3–6.5; even index = terran, odd = ringed) with linked documents
-  clustered around them; constellations spread within ±0.66 rad on the upper
-  shell (radius 38–41, y 11–14) with a beacon, chain lines and a projected
-  label (labels are shown only during free exploration); other documents →
-  ten type sectors within ±0.93 rad (radius 23–32, y −4..+8, jitter ±0.06 rad);
-  Temporal Space (`-30..=+90` days around `temporal_anchor`, today at
-  `(0, −8.5, −6)`) is hidden until Calendar/Day is opened and the camera flies
-  to the selected date star from distance ~10.8; events → comets (scale
-  0.26–0.30, soft cyan emissive) offset by local time of day.
-- Only the active (hovered / selected / open) document or planet gets a modest
-  ring marker (`doc_size × 1.25`); connected documents receive an intensity
-  boost only. Base `[[wikilink]]` edges are faint cool blue (intensity 0.08),
-  highlighted edges touching the active document are gold (~1.45), and
-  constellation chains sit at 0.22 (0.9 when a member is active).
-- Birth rings for new documents, supernovae for completed projects, deadline
-  pulses for open tasks due within 48 h, idle dimming and `reduce_motion`
-  support. Effects use the palette ring color; the decorative portal station
-  is placed away from the black hole and only shown when the universe has
-  documents or is locked. All planets, constellation centres and placed
-  documents are kept behind the black-hole plane (`z <= +5`) and framed by the
-  home camera (asserted by unit tests).
+## CLI
 
-## Dynamic resolution
+```
+quazar [OPTIONS]
 
-`config.quality` caps the internal 3D render scale: Auto/High → 1.0, Medium →
-0.90, Low → 0.75; floor 0.67. The Phase A controller steps down 0.04 when a 1 s
-window is below 57 FPS and recovers +0.02 per second above 59.2 FPS up to the
-cap. One FPS line per second is logged at `info`.
-
-## Testing
-
-```bash
-cargo test -p quazar
-cargo clippy -p quazar --all-targets -- -D warnings
-cargo build --release -p quazar
+  --windowed              Start in a normal 1440x900 window (default)
+  --fullscreen            Start fullscreen (F11 toggles at runtime)
+  --no-audio              Disable music and sound effects
+  --demo                  Seed the demo universe when the current one is empty
+  --scenario <name>       Dev aid: open a specific UI state on startup
+  --screenshot <path>     Save a PNG screenshot and exit
+  --screenshot-delay <s>  Seconds to wait before the screenshot (default 2.6)
+  -h, --help              Print help
+  -V, --version           Print version
 ```
 
-For manual / screenshot runs use isolated XDG directories so the real user
-config and vaults are never touched:
+Scenarios (`--scenario`): `radial`, `new_menu`, `search`, `calendar`, `day`,
+`tasks`, `missions`, `projects`, `universes`, `settings`, `settings_security`,
+`editor`, `editor_preview`, `editor_task`, `help`.
+
+Scenarios only configure UI state; the lock screen and `--no-audio` still
+apply. Screenshots are taken from the blitted window framebuffer, so at
+1440×900 they are 1440×900 PNGs (720×450 logical ×2 nearest).
+
+Example isolated capture:
 
 ```bash
-export XDG_CONFIG_HOME=/tmp/quazar-test-$USER/config \
-       XDG_DATA_HOME=/tmp/quazar-test-$USER/data \
-       XDG_STATE_HOME=/tmp/quazar-test-$USER/state \
-       XDG_CACHE_HOME=/tmp/quazar-test-$USER/cache
-WAYLAND_DISPLAY=wayland-0 ./target/release/quazar --windowed --no-audio \
-  --demo --scenario radial --screenshot /tmp/quazar-radial.png --screenshot-delay 4
+X=/tmp/quazar-shots
+mkdir -p "$X"/{config,data,state,cache,run}
+ln -sf /run/user/1000/wayland-0 "$X/run/wayland-0"
+XDG_CONFIG_HOME=$X/config XDG_DATA_HOME=$X/data XDG_STATE_HOME=$X/state \
+XDG_CACHE_HOME=$X/cache XDG_RUNTIME_DIR=$X/run DISPLAY=:1 \
+  ./target/release/quazar --demo --scenario editor --no-audio \
+  --screenshot /tmp/quazar-px-editor.png --screenshot-delay 1.2
 ```
 
-`--screenshot` uses `egui::ViewportCommand::Screenshot` and saves the image
-received through `egui::Event::Screenshot` with the `image` crate; the
-egui-wgpu capture includes the 3D callback frame.
+---
 
-## Privacy / offline
+## Embedded assets
 
-No HTTP client, no listening sockets, no telemetry. Raw HTML in Markdown is
-shown as plain text; remote images and external links are never fetched or
-opened. Logs never contain document titles or bodies. The optional password
-locks this interface only — vault files stay plain Markdown on disk.
+Everything is compiled in via `include_bytes!` relative to `../../../assets/`:
+
+* `assets/fonts/` — Press Start 2P, Silkscreen Regular/Bold, Pixelify Sans.
+* `assets/sprites/` — 12 PNGs: `blackhole` (144×96), `planet_terran`,
+  `planet_ringed`, `planet_ice`, `comet`, `asteroid_a/b/c`, `nebula_a/b`,
+  `sparkle`, `logo`.
+* `assets/icons/` — 43 16×16 PNG glyphs (`note`, `journal`, `plan`, `task`,
+  `event`, `diary`, `knowledge`, `list`, `calendar`, `search`, `missions`,
+  `projects`, `universes`, `settings`, `tasks`, `attachment`, `clock`,
+  `lock`, `save`, `edit`, `eye`, `trash`, `link`, `plus`, `close`, `minimize`,
+  `maximize`, `prev`, `next`, `back`, `check`, `star`, `planet`, `folder`,
+  `import`, `export`, `backup`, `refresh`, `volume`, `mute`, `palette`,
+  `help`, `info`).
+* `assets/audio/` — `ambient_singularity.wav` and `ambient_nebula.wav`
+  (stereo seamless loops) plus 13 mono SFX (`click`, `hover`, `select`,
+  `open`, `create`, `supernova`, `portal`, `unlock`, `deny`, `whoosh`,
+  `pulse`, `error`, `save`).
+
+`assets.rs` decodes sprites/icons once (nearest filter) and caches runtime
+attachment images for the Markdown preview. `audio.rs` checks each embedded
+WAV's RIFF/WAVE/fmt/data header (`looks_like_pcm_wav`) before decoding, so a
+broken asset is skipped with a warning instead of panicking. Ambient music is
+selected by universe palette: `gargantua`/`quasar` → `ambient_singularity`,
+`crimson`/`monochrome` → `ambient_nebula`; volumes are
+`master × music` / `master × sfx`, and mute silences both.
+
+> Audio device note: macroquad's `audio` feature creates its `quad-snd` ALSA
+> context when the window is created, even with `--no-audio`. With a reachable
+> audio server (PipeWire/Pulse, e.g. `$XDG_RUNTIME_DIR/pulse/native`) it opens
+> cleanly and QUAZAR plays music/SFX (`audio ready: 13 sfx, ambient=true`).
+> If no audio server/ALSA PCM is reachable, `quad-snd` logs an ALSA error on
+> its own thread and the UI keeps running silently; use `--no-audio` to skip
+> QUAZAR's own playback. `AudioState::load` itself never panics.
+
+---
+
+## Single instance, focus and closing
+
+* **Single instance** — `acquire_instance_lock()` opens
+  `$XDG_RUNTIME_DIR/quazar.lock` (falls back to `/tmp/quazar-<uid>.lock`) and
+  takes a non-blocking exclusive `flock`, then writes its PID. A second launch
+  fails the lock, prints
+  `quazar: QUAZAR is already running (pid <pid>)` and exits with status 0
+  without opening a window. The kernel drops the lock if a process crashes, so
+  a stale file never blocks.
+* **Closing** — the window manager close request (`Mod+Q` on vlswm or the
+  window close button) is intercepted via `prevent_quit()` and
+  `is_quit_requested()` in `QuazarApp::frame` → `request_exit()`: flush the
+  editor and Day buffers, save `ui_state.json`, stop audio, remove the lock
+  file and `std::process::exit(0)`. No threads/child processes are spawned by
+  the app. `Quit` on the lock screen takes the same path.
+* **Focus / input** — the app never grabs or redirects input globally; it
+  reads pointer, keyboard, wheel and text from macroquad in logical
+  coordinates. Cursor icon changes to a hand over clickable widgets via
+  `set_mouse_cursor` (no custom cursor capture).
+
+---
+
+## Tests
+
+`cargo test -p quazar --offline` runs 80 library unit tests (no window/GPU
+required): CLI parsing and scenarios, `ViewportMap` integer-scale letterbox
+mapping and roundtrips, `TextEdit` editing/navigation, pixel-line and
+primitives checks, camera zoom/flight maths, world layout determinism and hit
+testing (including temporal visibility and member orbits), date/format
+parsing (local/UTC, recurrence helpers), checklist helpers, Markdown AST
+parsing and link classification, editor state/serialisation/conversion,
+calendar grid/re-anchoring, overlay/help invariants, backup rotation
+selection, audio WAV header validation/volume mixing, lock submit decision
+logic, UI-state and new-year helpers.
+
+The binary is not covered by an automated GUI test harness; interface flows
+were exercised end-to-end with real injected input (kernel `uinput` through
+`ydotool` for pointer clicks/typing and X11 `XWarpPointer`/`XTest` for exact
+positions/keys) under the Wayland/XWayland session, plus screenshot capture
+for every scenario.
+
+---
+
+## Known limits
+
+* Single window: overlays replace each other; the editor is hidden while an
+  overlay is open (it is flushed first).
+* The lock screen protects the UI only; vault Markdown files remain plain text
+  on disk (documented in the UI and Help).
+* Search and Markdown preview are intentionally lightweight pixel renderers
+  (no HTML, external images are blocked to alt text).
+* `--scenario` is a development/screenshot aid and never bypasses the lock
+  screen.

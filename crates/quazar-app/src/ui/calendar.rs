@@ -1,585 +1,690 @@
-//! Calendar month grid and the Day window (events, tasks, journal, plan).
-//!
-//! Opening the Calendar (or the Day window) makes Temporal Space visible and
-//! persists that in `universe.toml`. Daily journal/plan docs are created
-//! lazily on first edit via `Universe::ensure_daily_doc`.
+//! Calendar window (Monday-first month grid, event/task dots, upcoming
+//! events) and the Day window (events, tasks, inline task add, Journal and
+//! Plan buffers with lazy daily-document creation).
 
 use std::collections::HashMap;
-use std::time::Instant;
 
-use chrono::{Datelike, Duration as ChronoDuration, NaiveDate, Utc};
-use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Margin, Pos2, RichText, Sense, Stroke, StrokeKind,
-    Vec2,
-};
-use quazar_core::{DailyKind, DocType, EventData, EventOccurrence, Priority, Universe};
+use chrono::{Datelike, Duration, Local, NaiveDate, Utc};
+use macroquad::prelude::*;
+use quazar_core::{DailyKind, DocType, Document, EventOccurrence, TaskCompletion, Universe};
 use uuid::Uuid;
 
-use crate::app::QuazarApp;
-use crate::format;
-use crate::layout;
-use crate::theme::{self, Icon, DANGER, GOLD, GOLD_BRIGHT, MUTED, TEXT};
-use crate::ui::{centered_x, glass_window, Overlay, ToastKind};
+use crate::app::{OverlayKind, QuazarApp, ToastKind};
+use crate::audio::Sfx;
+use crate::camera::Camera;
+use crate::format::{
+    date_to_input, fmt_date, fmt_date_weekday, fmt_time_utc, local_date_of, local_datetime_to_utc,
+    parse_local_datetime, relative_day_badge,
+};
+use crate::gfx::{
+    text_field, with_alpha, BtnStyle, FieldStyle, FontKind, Ui, C_BORDER_DARK, C_DIM, C_GOLD,
+    C_GOLD_BRIGHT, C_LAVENDER, C_MUTED, C_ORANGE, C_PANEL_3, C_PEACH, C_PINK, C_PURPLE, C_RED,
+    C_TEXT, C_VIOLET,
+};
+use crate::input::TextEdit;
+use crate::scene::priority_color;
+use crate::world::{date_world_pos, TEMPORAL_FUTURE_DAYS, TEMPORAL_PAST_DAYS};
 
-// ---------------------------------------------------------------------------
-// Day window state
-// ---------------------------------------------------------------------------
+pub const FOCUS_DAY_TASK: u64 = 50;
+pub const FOCUS_DAY_JOURNAL: u64 = 51;
+pub const FOCUS_DAY_PLAN: u64 = 52;
 
-#[derive(Clone, Debug, Default)]
-pub struct DayBuf {
-    pub loaded: bool,
-    pub doc_id: Option<Uuid>,
-    pub text: String,
-    pub saved_text: String,
-    pub dirty_since: Option<Instant>,
-    pub error: Option<String>,
-    pub failed_text: Option<String>,
+/// Calendar window rectangle.
+pub const CAL_RECT: Rect = Rect {
+    x: 140.0,
+    y: 22.0,
+    w: 440.0,
+    h: 394.0,
+};
+/// Day window rectangle.
+pub const DAY_RECT: Rect = Rect {
+    x: 184.0,
+    y: 16.0,
+    w: 352.0,
+    h: 420.0,
+};
+
+/// Calendar view state.
+#[derive(Clone, Debug)]
+pub struct CalendarState {
+    pub year: i32,
+    pub month: u32,
+    pub today: NaiveDate,
+    pub selected: NaiveDate,
 }
 
+impl CalendarState {
+    pub fn new(today: NaiveDate) -> Self {
+        CalendarState {
+            year: today.year(),
+            month: today.month(),
+            today,
+            selected: today,
+        }
+    }
+
+    pub fn prev_month(&mut self) {
+        if self.month == 1 {
+            self.month = 12;
+            self.year -= 1;
+        } else {
+            self.month -= 1;
+        }
+    }
+
+    pub fn next_month(&mut self) {
+        if self.month == 12 {
+            self.month = 1;
+            self.year += 1;
+        } else {
+            self.month += 1;
+        }
+    }
+
+    pub fn goto_today(&mut self) {
+        self.year = self.today.year();
+        self.month = self.today.month();
+        self.selected = self.today;
+    }
+}
+
+/// 42 Monday-first grid dates (6 weeks) for the given month.
+pub fn month_grid(year: i32, month: u32) -> Vec<NaiveDate> {
+    let first = NaiveDate::from_ymd_opt(year, month.clamp(1, 12), 1).unwrap_or_default();
+    let offset = first.weekday().num_days_from_monday() as i64;
+    let start = first - Duration::days(offset);
+    (0..42).map(|i| start + Duration::days(i)).collect()
+}
+
+/// Re-anchor the temporal window only when `date` falls outside the visible
+/// `[today - 30, today + 90]` range.
+pub fn reanchor_for(anchor: NaiveDate, today: NaiveDate, date: NaiveDate) -> NaiveDate {
+    let delta = (date - today).num_days();
+    if !(-TEMPORAL_PAST_DAYS..=TEMPORAL_FUTURE_DAYS).contains(&delta) {
+        date
+    } else {
+        anchor
+    }
+}
+
+/// Day window state: events/tasks are derived from the core each frame; the
+/// editable buffers live here.
 #[derive(Clone, Debug)]
 pub struct DayState {
     pub date: NaiveDate,
-    pub journal: DayBuf,
-    pub plan: DayBuf,
-    pub new_task: String,
+    pub add_task_edit: TextEdit,
+    pub journal_edit: TextEdit,
+    pub plan_edit: TextEdit,
+    pub journal_doc: Option<Uuid>,
+    pub plan_doc: Option<Uuid>,
+    pub journal_loaded: String,
+    pub plan_loaded: String,
+    pub journal_dirty: bool,
+    pub plan_dirty: bool,
+    pub dirty_since: f32,
+    pub error: Option<String>,
 }
 
 impl DayState {
-    pub fn new(date: NaiveDate) -> Self {
-        Self {
+    pub fn load(universe: &Universe, date: NaiveDate) -> Self {
+        let journal = universe
+            .docs
+            .iter()
+            .find(|d| d.daily_date == Some(date) && d.doc_type == DocType::Journal);
+        let plan = universe
+            .docs
+            .iter()
+            .find(|d| d.daily_date == Some(date) && d.doc_type == DocType::Plan);
+        let mut st = DayState {
             date,
-            journal: DayBuf::default(),
-            plan: DayBuf::default(),
-            new_task: String::new(),
-        }
-    }
-}
-
-/// Priority dot color.
-pub fn priority_color(p: Priority) -> Color32 {
-    match p {
-        Priority::None => MUTED,
-        Priority::Low => Color32::from_rgb(110, 168, 254),
-        Priority::Medium => Color32::from_rgb(244, 200, 110),
-        Priority::High => Color32::from_rgb(244, 162, 97),
-        Priority::Urgent => Color32::from_rgb(255, 107, 107),
-    }
-}
-
-#[derive(Clone, Debug)]
-enum DayCmd {
-    Close,
-    OpenDoc(Uuid),
-    CompleteTask(Uuid),
-    AddEvent,
-    AddTask(String),
-    OpenDaily(DailyKind),
-    SwitchDate(NaiveDate),
-}
-
-#[derive(Clone, Debug)]
-enum CalendarCmd {
-    Close,
-    MonthDelta(i32),
-    Today,
-    OpenDay(NaiveDate),
-    OpenEvent(Uuid),
-}
-
-/// Save one Day buffer. Returns `true` when the buffer has no unsaved changes
-/// after this call (already clean or successfully saved), `false` when it is
-/// still dirty (debounced, or the write failed — text and error are preserved
-/// so a later forced call can retry).
-pub(crate) fn save_day_buffer(
-    universe: &mut Universe,
-    date: NaiveDate,
-    kind: DailyKind,
-    buf: &mut DayBuf,
-    force: bool,
-) -> bool {
-    if !buf.loaded {
-        return true;
-    }
-    if buf.text == buf.saved_text {
-        buf.dirty_since = None;
-        buf.error = None;
-        buf.failed_text = None;
-        return true;
-    }
-    let failed_same = buf.failed_text.as_deref() == Some(buf.text.as_str());
-    let debounce_ok = force
-        || buf
-            .dirty_since
-            .is_none_or(|t| t.elapsed().as_secs_f32() >= 0.6);
-    // Automatic debounce waits for the next edit after a failure; a forced
-    // flush always retries so the user can close/lock once the disk is fixed.
-    if (!force && failed_same) || !debounce_ok {
-        return false;
-    }
-    let text = buf.text.clone();
-
-    // Lazily create the daily doc on first save.
-    let id = match buf.doc_id {
-        Some(id) => id,
-        None => match universe.ensure_daily_doc(date, kind) {
-            Ok(id) => {
-                buf.doc_id = Some(id);
-                id
-            }
-            Err(e) => {
-                buf.error = Some(format!("Could not save: {e}"));
-                buf.failed_text = Some(text);
-                buf.dirty_since = None;
-                return false;
-            }
-        },
-    };
-    let Some(mut doc) = universe.get(id).cloned() else {
-        buf.error = Some("Could not save: document is missing".to_string());
-        buf.failed_text = Some(text);
-        buf.dirty_since = None;
-        return false;
-    };
-    doc.body = text.clone();
-    match universe.upsert_doc(doc) {
-        Ok(()) => {
-            buf.saved_text = text;
-            buf.dirty_since = None;
-            buf.error = None;
-            buf.failed_text = None;
-            true
-        }
-        Err(e) => {
-            buf.error = Some(format!("Could not save: {e}"));
-            buf.failed_text = Some(text);
-            buf.dirty_since = None;
-            false
-        }
+            add_task_edit: TextEdit::single(),
+            journal_edit: TextEdit::multi(),
+            plan_edit: TextEdit::multi(),
+            journal_doc: journal.map(|d| d.id),
+            plan_doc: plan.map(|d| d.id),
+            journal_loaded: journal.map(|d| d.body.clone()).unwrap_or_default(),
+            plan_loaded: plan.map(|d| d.body.clone()).unwrap_or_default(),
+            journal_dirty: false,
+            plan_dirty: false,
+            dirty_since: 0.0,
+            error: None,
+        };
+        st.journal_edit.set_text(&st.journal_loaded);
+        st.journal_edit.cursor = 0;
+        st.plan_edit.set_text(&st.plan_loaded);
+        st.plan_edit.cursor = 0;
+        st
     }
 }
 
 impl QuazarApp {
-    // -----------------------------------------------------------------------
-    // Day buffer helpers
-    // -----------------------------------------------------------------------
+    /// Open the Calendar overlay (makes Temporal Space visible + saves meta).
+    pub(crate) fn open_calendar_flow(&mut self) {
+        if self.editor.is_some() && !self.flush_editor(false) {
+            self.toast("Save failed — calendar not opened", ToastKind::Error);
+            self.play(Sfx::Error);
+            return;
+        }
+        self.radial.close();
+        self.focus = None;
+        self.selection = None;
+        let today = self.today();
+        if !self.universe.meta.temporal_visible {
+            self.universe.meta.temporal_visible = true;
+            if let Err(e) = self.universe.save_meta() {
+                log::warn!("could not save temporal_visible: {e}");
+            }
+            self.touch_layout();
+        }
+        self.temporal_anchor = today;
+        self.calendar = CalendarState::new(today);
+        self.overlay = Some(OverlayKind::Calendar);
+        self.play(Sfx::Open);
+    }
 
-    fn ensure_day_loaded(&mut self) {
-        let date = self.day.date;
-        for kind in [DailyKind::Journal, DailyKind::Plan] {
-            let loaded = match kind {
-                DailyKind::Journal => self.day.journal.loaded,
-                DailyKind::Plan => self.day.plan.loaded,
-            };
-            if loaded {
+    /// Flush the Day window's Journal/Plan buffers (lazily creating the daily
+    /// documents). Returns false when a save failed (buffers and window stay).
+    pub(crate) fn flush_day(&mut self, _manual: bool) -> bool {
+        let Some(day) = self.day.as_ref() else {
+            return true;
+        };
+        let date = day.date;
+        let jobs: [(DailyKind, Option<Uuid>, String, String, bool); 2] = [
+            (
+                DailyKind::Journal,
+                day.journal_doc,
+                day.journal_loaded.clone(),
+                day.journal_edit.text.clone(),
+                day.journal_dirty,
+            ),
+            (
+                DailyKind::Plan,
+                day.plan_doc,
+                day.plan_loaded.clone(),
+                day.plan_edit.text.clone(),
+                day.plan_dirty,
+            ),
+        ];
+        let mut ok = true;
+        for (kind, doc_id, loaded, text, dirty) in jobs {
+            let exists = doc_id.is_some();
+            let needs_save = (dirty || text != loaded) && (exists || !text.is_empty());
+            if !needs_save {
+                // Keep flags in sync when the user typed back to the loaded text.
+                if text == loaded {
+                    if let Some(d) = self.day.as_mut() {
+                        match kind {
+                            DailyKind::Journal => d.journal_dirty = false,
+                            DailyKind::Plan => d.plan_dirty = false,
+                        }
+                    }
+                }
                 continue;
             }
-            let existing = self
-                .universe
-                .docs
-                .iter()
-                .find(|d| d.doc_type == kind.doc_type() && d.daily_date == Some(date))
-                .map(|d| (d.id, d.body.clone()));
-            let buf = match kind {
-                DailyKind::Journal => &mut self.day.journal,
-                DailyKind::Plan => &mut self.day.plan,
-            };
-            match existing {
-                Some((id, body)) => {
-                    buf.doc_id = Some(id);
-                    buf.text = body.clone();
-                    buf.saved_text = body;
+            let res = (|| -> Result<(Uuid, String), String> {
+                let id = match doc_id {
+                    Some(id) if self.universe.get(id).is_some() => id,
+                    _ => self
+                        .universe
+                        .ensure_daily_doc(date, kind)
+                        .map_err(|e| format!("Could not create daily doc: {e}"))?,
+                };
+                let mut doc = self
+                    .universe
+                    .get(id)
+                    .cloned()
+                    .ok_or_else(|| "Daily document missing".to_string())?;
+                if doc.body != text {
+                    doc.body = text.clone();
+                    self.universe
+                        .upsert_doc(doc)
+                        .map_err(|e| format!("Save failed: {e}"))?;
                 }
-                None => {
-                    buf.doc_id = None;
-                    buf.text.clear();
-                    buf.saved_text.clear();
+                Ok((id, text))
+            })();
+            match res {
+                Ok((id, text)) => {
+                    if let Some(d) = self.day.as_mut() {
+                        match kind {
+                            DailyKind::Journal => {
+                                d.journal_doc = Some(id);
+                                d.journal_loaded = text;
+                                d.journal_dirty = false;
+                            }
+                            DailyKind::Plan => {
+                                d.plan_doc = Some(id);
+                                d.plan_loaded = text;
+                                d.plan_dirty = false;
+                            }
+                        }
+                        d.error = None;
+                    }
+                    self.touch_layout();
+                }
+                Err(e) => {
+                    ok = false;
+                    if let Some(d) = self.day.as_mut() {
+                        d.error = Some(e);
+                    }
                 }
             }
-            buf.loaded = true;
-            buf.dirty_since = None;
-            buf.error = None;
-            buf.failed_text = None;
         }
+        ok
     }
 
-    fn tick_day_buffers(&mut self, now: Instant) {
-        for kind in [DailyKind::Journal, DailyKind::Plan] {
-            let buf = match kind {
-                DailyKind::Journal => &mut self.day.journal,
-                DailyKind::Plan => &mut self.day.plan,
-            };
-            if buf.text == buf.saved_text {
-                buf.dirty_since = None;
-                buf.error = None;
-                buf.failed_text = None;
-            } else {
-                if buf.dirty_since.is_none() {
-                    buf.dirty_since = Some(now);
-                }
-                if buf.error.is_some() && buf.failed_text.as_deref() != Some(buf.text.as_str()) {
-                    buf.error = None;
-                    buf.failed_text = None;
-                }
-            }
+    /// Open the Day window for `date` (closes calendar, re-anchors Temporal
+    /// Space when needed, clears selection/return pose, flies to the date star).
+    pub(crate) fn open_day_flow(&mut self, date: NaiveDate, ui: &mut Ui) {
+        let _ = ui;
+        if self.editor.is_some() && !self.flush_editor(false) {
+            self.toast("Save failed — Day not opened", ToastKind::Error);
+            self.play(Sfx::Error);
+            return;
         }
+        if self.overlay == Some(OverlayKind::Day) && !self.flush_day(false) {
+            self.toast("Save failed — staying on this day", ToastKind::Error);
+            self.play(Sfx::Error);
+            return;
+        }
+        if !self.universe.meta.temporal_visible {
+            self.universe.meta.temporal_visible = true;
+            if let Err(e) = self.universe.save_meta() {
+                log::warn!("could not save temporal_visible: {e}");
+            }
+            self.touch_layout();
+        }
+        let today = self.today();
+        let new_anchor = reanchor_for(self.temporal_anchor, today, date);
+        if new_anchor != self.temporal_anchor {
+            self.temporal_anchor = new_anchor;
+            self.touch_layout();
+        }
+        self.selection = None;
+        self.return_pose = None;
+        self.radial.close();
+        self.focus = None;
+        self.day = Some(DayState::load(&self.universe, date));
+        self.overlay = Some(OverlayKind::Day);
+        self.ensure_layout();
+        let pos = date_world_pos(date, self.temporal_anchor);
+        let pose = Camera::pose_looking_at(pos, Vec2::new(360.0, 225.0), 1.25);
+        self.camera.fly_to(pose, 0.7, self.config.reduce_motion);
+        self.play(Sfx::Open);
     }
 
-    /// Save dirty journal/plan buffers. `force = false` respects the 0.6 s
-    /// debounce; `force = true` writes immediately and retries even a buffer
-    /// whose previous save failed.
-    ///
-    /// Returns `true` only when every loaded buffer has no unsaved changes
-    /// afterwards. Callers performing a destructive transition (closing or
-    /// switching the Day window, locking, switching universes, opening another
-    /// overlay) must abort when this returns `false` and keep the Day window
-    /// and its buffers intact.
-    pub(crate) fn flush_day_buffers(&mut self, force: bool) -> bool {
-        let date = self.day.date;
-        let mut changed_layout = false;
-        for kind in [DailyKind::Journal, DailyKind::Plan] {
-            let buf = match kind {
-                DailyKind::Journal => &mut self.day.journal,
-                DailyKind::Plan => &mut self.day.plan,
-            };
-            let saved_before = buf.saved_text.clone();
-            let _ = save_day_buffer(&mut self.universe, date, kind, buf, force);
-            if buf.saved_text != saved_before {
-                changed_layout = true;
+    /// Close the Day window, flushing Journal/Plan buffers first.
+    pub(crate) fn close_day_flow(&mut self, ui: &mut Ui) {
+        let _ = ui;
+        if !self.flush_day(false) {
+            self.toast("Save failed — Day stays open", ToastKind::Error);
+            self.play(Sfx::Error);
+            return;
+        }
+        self.day = None;
+        if self.overlay == Some(OverlayKind::Day) {
+            self.overlay = None;
+        }
+        self.focus = None;
+        self.play(Sfx::Whoosh);
+    }
+
+    /// Flush Day, open (or create) the daily Journal/Plan doc in the editor.
+    fn open_daily_in_editor(&mut self, kind: DailyKind, ui: &mut Ui) {
+        if !self.flush_day(false) {
+            self.toast(
+                "Save failed — cannot open the daily document",
+                ToastKind::Error,
+            );
+            self.play(Sfx::Error);
+            return;
+        }
+        let Some(date) = self.day.as_ref().map(|d| d.date) else {
+            return;
+        };
+        let id = match self.universe.ensure_daily_doc(date, kind) {
+            Ok(id) => id,
+            Err(e) => {
+                if let Some(d) = self.day.as_mut() {
+                    d.error = Some(format!("Could not create daily doc: {e}"));
+                }
+                self.play(Sfx::Error);
+                return;
             }
+        };
+        self.day = None;
+        self.touch_layout();
+        self.open_doc_flow(id, ui);
+    }
+
+    /// Flush Day, create an event 09:00–10:00 for the current day and open it.
+    fn add_event_for_day(&mut self, ui: &mut Ui) {
+        if !self.flush_day(false) {
+            self.toast("Save failed — cannot create the event", ToastKind::Error);
+            self.play(Sfx::Error);
+            return;
         }
-        let all_saved = [DailyKind::Journal, DailyKind::Plan].iter().all(|kind| {
-            let buf = match kind {
-                DailyKind::Journal => &self.day.journal,
-                DailyKind::Plan => &self.day.plan,
-            };
-            !buf.loaded || buf.text == buf.saved_text
-        });
-        if changed_layout {
-            self.mark_layout_dirty();
-            self.rebuild_layout_if_dirty();
+        let Some(date) = self.day.as_ref().map(|d| d.date) else {
+            return;
+        };
+        let id = match self.universe.create_doc(DocType::Event, "Untitled event") {
+            Ok(id) => id,
+            Err(e) => {
+                if let Some(d) = self.day.as_mut() {
+                    d.error = Some(format!("Could not create event: {e}"));
+                }
+                self.play(Sfx::Error);
+                return;
+            }
+        };
+        let mut doc = self
+            .universe
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| Document::new(DocType::Event, "Untitled event"));
+        if let Some(ev) = doc.event.as_mut() {
+            ev.start = local_datetime_to_utc(date, 9, 0);
+            ev.end = local_datetime_to_utc(date, 10, 0);
+            ev.all_day = false;
+        } else {
+            doc.event = Some(quazar_core::EventData {
+                start: local_datetime_to_utc(date, 9, 0),
+                end: local_datetime_to_utc(date, 10, 0),
+                all_day: false,
+                location: None,
+                reminders: Vec::new(),
+                recurrence: None,
+            });
         }
-        all_saved
+        if let Err(e) = self.universe.upsert_doc(doc) {
+            if let Some(d) = self.day.as_mut() {
+                d.error = Some(format!("Could not save event: {e}"));
+            }
+            self.play(Sfx::Error);
+            return;
+        }
+        self.touch_layout();
+        self.play(Sfx::Create);
+        self.day = None;
+        self.open_doc_flow(id, ui);
+    }
+
+    /// Open any document from the Day window (flushing Day first).
+    fn open_doc_from_day(&mut self, id: Uuid, ui: &mut Ui) {
+        if !self.flush_day(false) {
+            self.toast("Save failed — document not opened", ToastKind::Error);
+            self.play(Sfx::Error);
+            return;
+        }
+        self.day = None;
+        self.open_doc_flow(id, ui);
     }
 
     // -----------------------------------------------------------------------
     // Calendar window
     // -----------------------------------------------------------------------
 
-    pub(crate) fn draw_calendar(&mut self, ctx: &egui::Context, now: Instant) {
-        if self.overlay != Some(Overlay::Calendar) {
-            return;
+    pub(crate) fn draw_calendar(&mut self, ui: &mut Ui) {
+        let rect = CAL_RECT;
+        let today = self.today();
+        self.calendar.today = today;
+        let mut close = false;
+        let mut select_date: Option<NaiveDate> = None;
+        let mut open_event: Option<Uuid> = None;
+
+        if ui.window_frame(rect, "calendar", "Calendar") {
+            close = true;
         }
-        let screen = ctx.screen_rect();
-        let outer_w = 700.0;
-        let alpha = theme::anim_alpha(now, self.ui_opened_at, self.config.reduce_motion);
-        let pos = Pos2::new(
-            centered_x(screen, outer_w),
-            (screen.center().y - 330.0).max(40.0),
-        );
-        let cal = self.calendar;
-        let today = self.today;
 
-        let first = NaiveDate::from_ymd_opt(cal.year, cal.month, 1)
-            .unwrap_or_else(|| NaiveDate::from_ymd_opt(2026, 1, 1).unwrap_or_default());
-        let lead = layout::monday_index(first);
-        let grid_start = first - ChronoDuration::days(lead as i64);
-        let grid_end = grid_start + ChronoDuration::days(41);
-
-        // Marks per day: (events, open tasks).
-        let mut marks: HashMap<NaiveDate, (usize, usize)> = HashMap::new();
-        for occ in self.universe.events_between(grid_start, grid_end) {
-            let d = format::occurrence_date(occ.start, occ.all_day);
-            if d >= grid_start && d <= grid_end {
-                marks.entry(d).or_default().0 += 1;
+        // Arrow keys navigate months when no text field has focus.
+        if self.focus.is_none() && self.overlay == Some(OverlayKind::Calendar) {
+            if ui.input.key_pressed(KeyCode::Left) {
+                self.calendar.prev_month();
+            }
+            if ui.input.key_pressed(KeyCode::Right) {
+                self.calendar.next_month();
             }
         }
-        for doc in &self.universe.docs {
-            if let Some(task) = &doc.task {
-                if task.status.is_open() {
-                    let mut add = |d: NaiveDate| {
-                        if d >= grid_start && d <= grid_end {
-                            marks.entry(d).or_default().1 += 1;
-                        }
-                    };
-                    if let Some(d) = task.scheduled_date {
-                        add(d);
+
+        // Header: prev / month title / next / Today.
+        let hy = rect.y + 40.0;
+        if ui.icon_button(
+            Rect::new(rect.x + 12.0, hy, 26.0, 22.0),
+            "prev",
+            BtnStyle::Normal,
+            true,
+        ) {
+            self.calendar.prev_month();
+            self.play(Sfx::Click);
+        }
+        if ui.icon_button(
+            Rect::new(rect.x + rect.w - 38.0, hy, 26.0, 22.0),
+            "next",
+            BtnStyle::Normal,
+            true,
+        ) {
+            self.calendar.next_month();
+            self.play(Sfx::Click);
+        }
+        let month_title = crate::format::fmt_month_year(self.calendar.year, self.calendar.month);
+        ui.text_center(
+            FontKind::LabelBold,
+            13,
+            C_GOLD_BRIGHT,
+            rect.x + rect.w * 0.5,
+            hy + 4.0,
+            &month_title,
+        );
+        if ui.button(
+            Rect::new(rect.x + rect.w - 104.0, hy, 60.0, 22.0),
+            "Today",
+            None,
+            BtnStyle::Primary,
+            true,
+        ) {
+            self.calendar.goto_today();
+            self.play(Sfx::Click);
+        }
+
+        // Weekday headers (Monday first).
+        let grid_x = rect.x + 13.0;
+        let col_w = (rect.w - 26.0) / 7.0;
+        let labels = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+        let wy = rect.y + 70.0;
+        for (i, l) in labels.iter().enumerate() {
+            ui.text_center(
+                FontKind::Label,
+                9,
+                C_MUTED,
+                grid_x + col_w * (i as f32 + 0.5),
+                wy,
+                l,
+            );
+        }
+        // Dots data for the visible grid.
+        let cells = month_grid(self.calendar.year, self.calendar.month);
+        let range_start = cells[0];
+        let range_end = cells[41];
+        let occurrences = self.universe.events_between(range_start, range_end);
+        let mut events_by_day: HashMap<NaiveDate, usize> = HashMap::new();
+        for occ in &occurrences {
+            let d = crate::format::occurrence_date(occ.start, occ.all_day);
+            // Multi-day all-day events also mark the days between start and end.
+            if occ.all_day {
+                let end = occ.end.date_naive();
+                let mut cur = d;
+                while cur <= end && cur <= range_end {
+                    if cur >= range_start {
+                        *events_by_day.entry(cur).or_default() += 1;
                     }
-                    if let Some(due) = task.due {
-                        let ld = format::local_date_of(due);
-                        if task.scheduled_date != Some(ld) {
-                            add(ld);
+                    cur += Duration::days(1);
+                }
+            } else {
+                *events_by_day.entry(d).or_default() += 1;
+            }
+        }
+        let mut tasks_by_day: HashMap<NaiveDate, usize> = HashMap::new();
+        for doc in &self.universe.docs {
+            if doc.doc_type == DocType::Task {
+                if let Some(t) = &doc.task {
+                    if t.status.is_open() {
+                        if let Some(sd) = t.scheduled_date {
+                            if sd >= range_start && sd <= range_end {
+                                *tasks_by_day.entry(sd).or_default() += 1;
+                            }
+                        }
+                        if let Some(due) = t.due {
+                            let d = local_date_of(due);
+                            if d >= range_start && d <= range_end && Some(d) != t.scheduled_date {
+                                *tasks_by_day.entry(d).or_default() += 1;
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Upcoming events: next 6 from today (skip past timed events).
-        let now_utc = Utc::now();
+        // Grid.
+        let grid_y = rect.y + 86.0;
+        let cell_h = 30.0;
+        for (i, date) in cells.iter().enumerate() {
+            let col = (i % 7) as f32;
+            let row = (i / 7) as f32;
+            let cell = Rect::new(
+                (grid_x + col * col_w).round(),
+                (grid_y + row * cell_h).round(),
+                col_w - 1.0,
+                cell_h - 2.0,
+            );
+            let in_month = date.month() == self.calendar.month && date.year() == self.calendar.year;
+            let is_today = *date == today;
+            let is_selected = *date == self.calendar.selected;
+            let hovered = cell.contains(ui.input.mouse) && !ui.click_consumed;
+            if is_today {
+                draw_rectangle(cell.x, cell.y, cell.w, cell.h, with_alpha(C_GOLD, 0.28));
+                crate::gfx::frame(cell, C_GOLD, 1.0);
+            } else if is_selected {
+                crate::gfx::frame(cell, with_alpha(C_PINK, 0.85), 1.0);
+            } else if hovered {
+                draw_rectangle(cell.x, cell.y, cell.w, cell.h, with_alpha(C_PANEL_3, 0.85));
+            }
+            if hovered {
+                ui.hover_hand = true;
+            }
+            let num = format!("{}", date.day());
+            let num_col = if is_today {
+                C_GOLD_BRIGHT
+            } else if in_month {
+                C_TEXT
+            } else {
+                C_DIM
+            };
+            let nw = ui.text_width(FontKind::Label, 10, &num);
+            ui.text(
+                FontKind::Label,
+                10,
+                num_col,
+                cell.x + (cell.w - nw) * 0.5,
+                cell.y + 4.0,
+                &num,
+            );
+            // Event dots (purple) and task indicator (orange square).
+            let ev_count = *events_by_day.get(date).unwrap_or(&0);
+            let tk_count = *tasks_by_day.get(date).unwrap_or(&0);
+            let mut dots: Vec<Color> = Vec::new();
+            for k in 0..ev_count.min(2) {
+                dots.push(if k == 0 { C_VIOLET } else { C_PINK });
+            }
+            if tk_count > 0 {
+                dots.push(C_ORANGE);
+            }
+            let dots = &dots[..dots.len().min(3)];
+            let total_w = dots.len() as f32 * 6.0 - 2.0;
+            let dx = cell.x + (cell.w - total_w) * 0.5;
+            for (k, c) in dots.iter().enumerate() {
+                draw_rectangle(
+                    (dx + k as f32 * 6.0).round(),
+                    cell.y + 19.0,
+                    4.0,
+                    4.0,
+                    if in_month { *c } else { with_alpha(*c, 0.4) },
+                );
+            }
+            if hovered && ui.input.left_pressed && !ui.click_consumed {
+                ui.click_consumed = true;
+                ui.click_this_frame = true;
+                self.calendar.selected = *date;
+                select_date = Some(*date);
+            }
+        }
+
+        // Upcoming events (next 5 from today).
+        let up_y = grid_y + 6.0 * cell_h + 6.0;
+        ui.text(
+            FontKind::LabelBold,
+            10,
+            C_LAVENDER,
+            rect.x + 14.0,
+            up_y,
+            "Upcoming",
+        );
         let upcoming: Vec<EventOccurrence> = self
             .universe
-            .events_between(today, today + ChronoDuration::days(120))
-            .into_iter()
-            .filter(|occ| {
-                if occ.all_day {
-                    format::occurrence_date(occ.start, true) >= today
+            .events_between(today, today + Duration::days(60));
+        let max_rows = (((rect.y + rect.h - 10.0) - (up_y + 16.0)) / 18.0)
+            .floor()
+            .max(0.0) as usize;
+        if upcoming.is_empty() {
+            ui.text(
+                FontKind::Body,
+                13,
+                C_DIM,
+                rect.x + 14.0,
+                up_y + 16.0,
+                "No upcoming events in the next 60 days.",
+            );
+        } else {
+            for (i, occ) in upcoming.iter().take(max_rows.min(5)).enumerate() {
+                let ry = up_y + 16.0 + i as f32 * 18.0;
+                let row = Rect::new(rect.x + 12.0, ry, rect.w - 24.0, 18.0);
+                let hovered = row.contains(ui.input.mouse);
+                if hovered {
+                    draw_rectangle(row.x, row.y, row.w, row.h, with_alpha(C_PANEL_3, 0.75));
+                    ui.hover_hand = true;
+                }
+                let d = crate::format::occurrence_date(occ.start, occ.all_day);
+                let when = if occ.all_day {
+                    format!("{}", d.format("%d %b"))
                 } else {
-                    occ.start >= now_utc
-                }
-            })
-            .take(6)
-            .collect();
-
-        let mut cmds: Vec<CalendarCmd> = Vec::new();
-        let _ = glass_window(
-            ctx,
-            "calendar",
-            pos,
-            outer_w,
-            alpha,
-            self.config.reduce_motion,
-            |ui| {
-                // --- Header ----------------------------------------------------
-                ui.horizontal(|ui| {
-                    if theme::icon_button(ui, Icon::ChevronLeft, 28.0)
-                        .on_hover_text("Previous month")
-                        .clicked()
-                    {
-                        cmds.push(CalendarCmd::MonthDelta(-1));
-                    }
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(format::fmt_month_year(cal.year, cal.month))
-                            .size(20.0)
-                            .strong()
-                            .color(TEXT),
-                    );
-                    ui.add_space(4.0);
-                    if theme::icon_button(ui, Icon::ChevronRight, 28.0)
-                        .on_hover_text("Next month")
-                        .clicked()
-                    {
-                        cmds.push(CalendarCmd::MonthDelta(1));
-                    }
-                    ui.add_space(10.0);
-                    if ui.add(theme::ghost_button("Today")).clicked() {
-                        cmds.push(CalendarCmd::Today);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::icon_button(ui, Icon::Close, 26.0)
-                            .on_hover_text("Close (Esc)")
-                            .clicked()
-                        {
-                            cmds.push(CalendarCmd::Close);
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-
-                // --- Weekday header + grid ------------------------------------
-                let spacing = 4.0;
-                let cell_w = ((ui.available_width() - spacing * 6.0) / 7.0).max(40.0);
-                let cell_h = 56.0;
-                egui::Grid::new("cal-grid")
-                    .num_columns(7)
-                    .spacing(Vec2::new(spacing, spacing))
-                    .show(ui, |ui| {
-                        for name in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] {
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(cell_w, 18.0),
-                                egui::Layout::centered_and_justified(egui::Direction::TopDown),
-                                |ui| {
-                                    ui.label(RichText::new(name).color(MUTED).size(11.5));
-                                },
-                            );
-                        }
-                        ui.end_row();
-                        for week in 0..6 {
-                            for dow in 0..7 {
-                                let date =
-                                    grid_start + ChronoDuration::days((week * 7 + dow) as i64);
-                                let (rect, resp) = ui
-                                    .allocate_exact_size(Vec2::new(cell_w, cell_h), Sense::click());
-                                let in_month = date.month() == cal.month && date.year() == cal.year;
-                                let is_today = date == today;
-                                let hovered = resp.hovered();
-                                if hovered {
-                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                let painter = ui.painter();
-                                let bg = if is_today {
-                                    Color32::from_rgba_unmultiplied(246, 193, 119, 34)
-                                } else if hovered {
-                                    Color32::from_rgba_unmultiplied(255, 255, 255, 16)
-                                } else if in_month {
-                                    Color32::from_rgba_unmultiplied(255, 255, 255, 6)
-                                } else {
-                                    Color32::TRANSPARENT
-                                };
-                                if bg != Color32::TRANSPARENT {
-                                    painter.rect_filled(rect, CornerRadius::same(7), bg);
-                                }
-                                if is_today {
-                                    painter.rect_stroke(
-                                        rect,
-                                        CornerRadius::same(7),
-                                        Stroke::new(1.2_f32, theme::gold_alpha(0.75)),
-                                        StrokeKind::Inside,
-                                    );
-                                }
-                                let num_color = if is_today {
-                                    GOLD_BRIGHT
-                                } else if in_month {
-                                    TEXT
-                                } else {
-                                    theme::with_alpha(MUTED, 0.45)
-                                };
-                                painter.text(
-                                    rect.left_top() + Vec2::new(8.0, 5.0),
-                                    Align2::LEFT_TOP,
-                                    format!("{}", date.day()),
-                                    FontId::proportional(14.0),
-                                    num_color,
-                                );
-                                let m = marks.get(&date).copied().unwrap_or((0, 0));
-                                if m.0 > 0 || m.1 > 0 {
-                                    let mut x = rect.left() + 10.0;
-                                    let y = rect.bottom() - 12.0;
-                                    let ev_color = format::linear_to_color32(layout::doc_color(
-                                        DocType::Event,
-                                    ));
-                                    for _ in 0..m.0.min(4) {
-                                        let c = if in_month {
-                                            ev_color
-                                        } else {
-                                            theme::with_alpha(ev_color, 0.4)
-                                        };
-                                        painter.circle_filled(Pos2::new(x, y), 2.7, c);
-                                        x += 8.0;
-                                    }
-                                    if m.1 > 0 {
-                                        let tc = format::linear_to_color32(layout::doc_color(
-                                            DocType::Task,
-                                        ));
-                                        let c = if in_month {
-                                            tc
-                                        } else {
-                                            theme::with_alpha(tc, 0.4)
-                                        };
-                                        painter.circle_filled(Pos2::new(x, y), 2.7, c);
-                                        x += 7.0;
-                                        painter.text(
-                                            Pos2::new(x, y),
-                                            Align2::LEFT_CENTER,
-                                            format!("{}", m.1),
-                                            FontId::proportional(10.5),
-                                            if in_month {
-                                                theme::with_alpha(TEXT, 0.85)
-                                            } else {
-                                                theme::with_alpha(MUTED, 0.5)
-                                            },
-                                        );
-                                    }
-                                }
-                                if resp.clicked() {
-                                    cmds.push(CalendarCmd::OpenDay(date));
-                                }
-                            }
-                            ui.end_row();
-                        }
-                    });
-
-                // --- Upcoming --------------------------------------------------
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(2.0);
-                ui.label(RichText::new("Upcoming").color(GOLD).size(12.5).strong());
-                ui.add_space(2.0);
-                if upcoming.is_empty() {
-                    theme::hint_text(ui, "No upcoming events in the next 120 days.");
-                } else {
-                    for occ in &upcoming {
-                        let (rect, resp) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 26.0),
-                            Sense::click(),
-                        );
-                        let hovered = resp.hovered();
-                        if hovered {
-                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        let painter = ui.painter();
-                        if hovered {
-                            painter.rect_filled(
-                                rect,
-                                CornerRadius::same(6),
-                                Color32::from_rgba_unmultiplied(255, 255, 255, 10),
-                            );
-                        }
-                        let when = if occ.all_day {
-                            format!(
-                                "{} · All day",
-                                format::fmt_date(format::occurrence_date(occ.start, true))
-                            )
-                        } else {
-                            format!(
-                                "{} · {}–{}",
-                                format::fmt_date(format::occurrence_date(occ.start, false)),
-                                format::fmt_time_utc(occ.start),
-                                format::fmt_time_utc(occ.end)
-                            )
-                        };
-                        painter.text(
-                            Pos2::new(rect.left() + 6.0, rect.center().y),
-                            Align2::LEFT_CENTER,
-                            when,
-                            FontId::proportional(12.0),
-                            GOLD,
-                        );
-                        painter.text(
-                            Pos2::new(rect.left() + 214.0, rect.center().y),
-                            Align2::LEFT_CENTER,
-                            &occ.title,
-                            FontId::proportional(13.0),
-                            if hovered { GOLD_BRIGHT } else { TEXT },
-                        );
-                        if resp.clicked() {
-                            cmds.push(CalendarCmd::OpenEvent(occ.doc_id));
-                        }
-                    }
-                }
-            },
-        );
-
-        for cmd in cmds {
-            match cmd {
-                CalendarCmd::Close => self.close_overlay(),
-                CalendarCmd::MonthDelta(delta) => {
-                    let total = cal.year * 12 + (cal.month as i32 - 1) + delta;
-                    let year = total.div_euclid(12);
-                    let month = total.rem_euclid(12) as u32 + 1;
-                    self.calendar = crate::ui::CalendarState { year, month };
-                }
-                CalendarCmd::Today => {
-                    self.calendar = crate::ui::CalendarState::from_date(self.today);
-                    self.temporal_anchor = self.today;
-                    self.mark_layout_dirty();
-                    self.rebuild_layout_if_dirty();
-                }
-                CalendarCmd::OpenDay(date) => {
-                    // open_day flushes the editor/Day buffers and aborts on
-                    // failure, in which case Calendar stays open.
-                    let _ = self.open_day(date);
-                }
-                CalendarCmd::OpenEvent(id) => {
-                    // Flush any open editor first; a failed save keeps Calendar open.
-                    if self.editor.is_some() && !self.flush_editor() {
-                        self.push_toast("Could not save the open document", ToastKind::Error);
-                    } else {
-                        self.overlay = None;
-                        self.open_doc_by_id(ctx, id);
-                    }
+                    format!("{} {}", d.format("%d %b"), fmt_time_utc(occ.start))
+                };
+                ui.text(FontKind::Label, 9, C_GOLD, row.x + 6.0, row.y + 4.0, &when);
+                let title_x = row.x + 96.0;
+                let shown = ui.truncate(FontKind::Body, 13, &occ.title, row.w - 100.0);
+                ui.text(FontKind::Body, 13, C_TEXT, title_x, row.y + 1.0, &shown);
+                if hovered && ui.input.left_pressed && !ui.click_consumed {
+                    ui.click_consumed = true;
+                    ui.click_this_frame = true;
+                    open_event = Some(occ.doc_id);
                 }
             }
+        }
+
+        // Apply actions after drawing.
+        if let Some(date) = select_date {
+            self.open_day_flow(date, ui);
+            return;
+        }
+        if let Some(doc_id) = open_event {
+            // Close the calendar and open the event editor.
+            self.overlay = None;
+            self.focus = None;
+            self.open_doc_flow(doc_id, ui);
+            return;
+        }
+        if close {
+            self.overlay = None;
+            self.focus = None;
+            self.play(Sfx::Whoosh);
         }
     }
 
@@ -587,479 +692,592 @@ impl QuazarApp {
     // Day window
     // -----------------------------------------------------------------------
 
-    pub(crate) fn draw_day(&mut self, ctx: &egui::Context, now: Instant, date: NaiveDate) {
-        if self.overlay != Some(Overlay::Day(date)) {
+    fn switch_day(&mut self, delta: i64, ui: &mut Ui) {
+        if !self.flush_day(false) {
+            self.toast("Save failed — staying on this day", ToastKind::Error);
+            self.play(Sfx::Error);
             return;
         }
-        if self.day.date != date {
-            // Normally open_day() swaps the DayState atomically; if a mismatch
-            // ever occurs, never discard dirty text on a failed flush.
-            if !self.flush_day_buffers(true) {
-                return;
-            }
-            self.day = DayState::new(date);
-        }
-        self.ensure_day_loaded();
-        self.tick_day_buffers(now);
-        let _ = self.flush_day_buffers(false);
+        let Some(date) = self.day.as_ref().map(|d| d.date) else {
+            return;
+        };
+        let target = date + Duration::days(delta);
+        self.open_day_flow(target, ui);
+    }
 
-        let screen = ctx.screen_rect();
-        let outer_w = 560.0;
-        let max_x = (screen.width() - outer_w - 16.0).max(16.0);
-        let pos = Pos2::new(
-            (screen.center().x - outer_w * 0.5 + 150.0).clamp(16.0, max_x),
-            54.0,
+    pub(crate) fn draw_day(&mut self, ui: &mut Ui) {
+        let Some(mut day) = self.day.take() else {
+            return;
+        };
+        let rect = DAY_RECT;
+        let inner_x = rect.x + 12.0;
+        let inner_w = rect.w - 24.0;
+        let today = self.today();
+        let date = day.date;
+        let now = self.now;
+        let mut close = false;
+        let mut prev_day = false;
+        let mut next_day = false;
+        let mut goto_today = false;
+        let mut add_event = false;
+        let mut open_doc: Option<Uuid> = None;
+        let mut complete_task: Option<Uuid> = None;
+        let mut add_task = false;
+        let mut open_journal = false;
+        let mut open_plan = false;
+
+        let title = fmt_date_weekday(date);
+        if ui.window_frame(rect, "calendar", &title) {
+            close = true;
+        }
+
+        // Header row: prev / date / next / Today / badge.
+        let hy = rect.y + 38.0;
+        if ui.icon_button(
+            Rect::new(inner_x, hy, 24.0, 22.0),
+            "prev",
+            BtnStyle::Normal,
+            true,
+        ) {
+            prev_day = true;
+        }
+        if ui.icon_button(
+            Rect::new(inner_x + 152.0, hy, 24.0, 22.0),
+            "next",
+            BtnStyle::Normal,
+            true,
+        ) {
+            next_day = true;
+        }
+        let date_text = fmt_date(date);
+        ui.text(
+            FontKind::LabelBold,
+            11,
+            C_GOLD_BRIGHT,
+            inner_x + 29.0,
+            hy + 5.0,
+            &date_text,
         );
-        let alpha = theme::anim_alpha(now, self.ui_opened_at, self.config.reduce_motion);
-        let today = self.today;
-
-        let events = self.universe.events_on(date);
-        let task_ids = self.universe.tasks_for_date(date);
-        let tasks: Vec<(Uuid, String, Priority, Option<String>)> = task_ids
-            .iter()
-            .filter_map(|id| {
-                let doc = self.universe.get(*id)?;
-                let task = doc.task.as_ref()?;
-                Some((
-                    *id,
-                    doc.title.clone(),
-                    task.priority,
-                    task.due.map(format::fmt_datetime_utc),
-                ))
-            })
-            .collect();
-
-        let mut day = std::mem::replace(&mut self.day, DayState::new(date));
-        let mut cmds: Vec<DayCmd> = Vec::new();
-        let reduce = self.config.reduce_motion;
-        // Left/Right arrows navigate days when no text field has focus.
-        if !ctx.wants_keyboard_input() {
-            let (left, right) = ctx.input(|i| {
-                (
-                    i.key_pressed(egui::Key::ArrowLeft),
-                    i.key_pressed(egui::Key::ArrowRight),
-                )
-            });
-            if left {
-                cmds.push(DayCmd::SwitchDate(date - ChronoDuration::days(1)));
+        // Today button only when viewing another day (the badge already says
+        // TODAY on the current day, so a disabled button would be redundant).
+        if date != today
+            && ui.button(
+                Rect::new(inner_x + 180.0, hy, 50.0, 22.0),
+                "Today",
+                None,
+                BtnStyle::Normal,
+                true,
+            )
+        {
+            goto_today = true;
+        }
+        if let Some(badge) = relative_day_badge(date, today) {
+            let bw = ui.text_width(FontKind::Label, 9, badge) + 8.0;
+            let bx = inner_x + inner_w - bw;
+            ui.badge(
+                bx,
+                hy + 4.0,
+                badge,
+                if badge == "Today" { C_GOLD } else { C_PURPLE },
+                C_BORDER_DARK,
+            );
+        }
+        // Arrow keys switch days when no text field has focus.
+        if self.focus.is_none() && self.overlay == Some(OverlayKind::Day) {
+            if ui.input.key_pressed(KeyCode::Left) {
+                prev_day = true;
             }
-            if right {
-                cmds.push(DayCmd::SwitchDate(date + ChronoDuration::days(1)));
+            if ui.input.key_pressed(KeyCode::Right) {
+                next_day = true;
             }
         }
 
-        let _ = glass_window(ctx, "day", pos, outer_w, alpha, reduce, |ui| {
-            // --- Header ----------------------------------------------------
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format::fmt_date(date))
-                        .size(20.0)
-                        .strong()
-                        .color(TEXT),
+        // --- Events -----------------------------------------------------------
+        let events = self.universe.events_on(date);
+        let ey = hy + 30.0;
+        ui.text(FontKind::LabelBold, 10, C_LAVENDER, inner_x, ey, "Events");
+        if ui.button(
+            Rect::new(inner_x + inner_w - 62.0, ey - 4.0, 62.0, 19.0),
+            "+ Event",
+            None,
+            BtnStyle::Primary,
+            true,
+        ) {
+            add_event = true;
+        }
+        if events.len() > 3 {
+            ui.text_right(
+                FontKind::Label,
+                8,
+                C_MUTED,
+                inner_x + inner_w - 68.0,
+                ey + 4.0,
+                &format!("+{} more", events.len() - 3),
+            );
+        }
+        let ev_rows = 3usize;
+        for i in 0..ev_rows {
+            let ry = ey + 18.0 + i as f32 * 20.0;
+            if let Some(occ) = events.get(i) {
+                let row = Rect::new(inner_x, ry, inner_w, 19.0);
+                let hovered = row.contains(ui.input.mouse);
+                if hovered {
+                    draw_rectangle(row.x, row.y, row.w, row.h, with_alpha(C_PANEL_3, 0.75));
+                    ui.hover_hand = true;
+                }
+                let when = if occ.all_day {
+                    "All day".to_string()
+                } else {
+                    fmt_time_utc(occ.start)
+                };
+                ui.text(FontKind::Label, 9, C_PINK, row.x + 4.0, row.y + 4.0, &when);
+                let title = ui.truncate(FontKind::Body, 13, &occ.title, row.w - 62.0);
+                ui.text(
+                    FontKind::Body,
+                    13,
+                    C_TEXT,
+                    row.x + 58.0,
+                    row.y + 1.0,
+                    &title,
                 );
-                ui.label(
-                    RichText::new(format::fmt_weekday(date))
-                        .size(13.0)
-                        .color(MUTED),
-                );
-                if let Some(badge) = format::relative_day_badge(date, today) {
-                    theme::chip_frame().show(ui, |ui| {
-                        ui.label(RichText::new(badge).size(11.0).strong().color(GOLD_BRIGHT));
-                    });
+                if hovered && ui.input.left_pressed && !ui.click_consumed {
+                    ui.click_consumed = true;
+                    ui.click_this_frame = true;
+                    open_doc = Some(occ.doc_id);
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::icon_button(ui, Icon::Close, 26.0)
-                        .on_hover_text("Close (Esc)")
-                        .clicked()
+            }
+        }
+        if events.is_empty() {
+            ui.text(
+                FontKind::Body,
+                13,
+                C_DIM,
+                inner_x + 2.0,
+                ey + 20.0,
+                "No events for this day.",
+            );
+        }
+
+        // --- Tasks ------------------------------------------------------------
+        let tasks = self.universe.tasks_for_date(date);
+        let ty = ey + 18.0 + 3.0 * 20.0 + 8.0; // ≈ ey + 86
+        ui.text(FontKind::LabelBold, 10, C_LAVENDER, inner_x, ty, "Tasks");
+        if tasks.len() > 3 {
+            ui.text_right(
+                FontKind::Label,
+                8,
+                C_MUTED,
+                inner_x + inner_w,
+                ty + 4.0,
+                &format!("+{} more", tasks.len() - 3),
+            );
+        }
+        let task_rows = 3usize;
+        for i in 0..task_rows {
+            let ry = ty + 17.0 + i as f32 * 20.0;
+            if let Some(tid) = tasks.get(i) {
+                if let Some(doc) = self.universe.get(*tid) {
+                    let task = doc.task.clone().unwrap_or_default();
+                    let row = Rect::new(inner_x, ry, inner_w, 19.0);
+                    let hovered = row.contains(ui.input.mouse);
+                    if hovered {
+                        draw_rectangle(row.x, row.y, row.w, row.h, with_alpha(C_PANEL_3, 0.55));
+                    }
+                    // Priority dot.
+                    draw_rectangle(
+                        row.x + 2.0,
+                        row.y + 8.0,
+                        4.0,
+                        4.0,
+                        priority_color(task.priority),
+                    );
+                    // Complete checkbox.
+                    let cb = Rect::new(row.x + 10.0, row.y + 3.0, 13.0, 13.0);
+                    let cb_hit = Rect::new(row.x + 8.0, row.y, 18.0, 19.0);
+                    let cb_hover = cb_hit.contains(ui.input.mouse);
+                    ui.checkbox_visual(Rect::new(cb.x, cb.y, 13.0, 13.0), false, cb_hover);
+                    if cb_hover {
+                        ui.hover_hand = true;
+                        if ui.input.left_pressed && !ui.click_consumed {
+                            ui.click_consumed = true;
+                            ui.click_this_frame = true;
+                            complete_task = Some(*tid);
+                        }
+                    }
+                    let title_rect = Rect::new(row.x + 30.0, row.y, row.w - 30.0 - 44.0, row.h);
+                    let title = ui.truncate(FontKind::Body, 13, &doc.title, title_rect.w - 6.0);
+                    if title_rect.contains(ui.input.mouse) && !ui.click_consumed {
+                        ui.hover_hand = true;
+                    }
+                    ui.text(
+                        FontKind::Body,
+                        13,
+                        C_TEXT,
+                        title_rect.x,
+                        title_rect.y + 1.0,
+                        &title,
+                    );
+                    let when = task
+                        .due
+                        .map(fmt_time_utc)
+                        .or_else(|| task.scheduled_date.map(|_| "sched".to_string()))
+                        .unwrap_or_default();
+                    ui.text_right(
+                        FontKind::Label,
+                        8,
+                        C_MUTED,
+                        row.x + row.w - 2.0,
+                        row.y + 5.0,
+                        &when,
+                    );
+                    if title_rect.contains(ui.input.mouse)
+                        && ui.input.left_pressed
+                        && !ui.click_consumed
                     {
-                        cmds.push(DayCmd::Close);
+                        ui.click_consumed = true;
+                        ui.click_this_frame = true;
+                        open_doc = Some(*tid);
                     }
-                    if theme::icon_button(ui, Icon::ChevronRight, 26.0)
-                        .on_hover_text("Next day")
-                        .clicked()
-                    {
-                        cmds.push(DayCmd::SwitchDate(date + ChronoDuration::days(1)));
-                    }
-                    if theme::icon_button(ui, Icon::ChevronLeft, 26.0)
-                        .on_hover_text("Previous day")
-                        .clicked()
-                    {
-                        cmds.push(DayCmd::SwitchDate(date - ChronoDuration::days(1)));
-                    }
-                });
-            });
-            ui.add_space(4.0);
-
-            let avail_h = (screen.height() - 160.0).max(200.0);
-            egui::ScrollArea::vertical()
-                .id_salt("day-scroll")
-                .max_height(avail_h)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-
-                    // --- Events --------------------------------------------
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Events").color(GOLD).size(13.5).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(theme::ghost_button("+ Event")).clicked() {
-                                cmds.push(DayCmd::AddEvent);
-                            }
-                        });
-                    });
-                    if events.is_empty() {
-                        theme::hint_text(ui, "No events on this day.");
-                    }
-                    for occ in &events {
-                        ui.horizontal(|ui| {
-                            let when = if occ.all_day {
-                                "All day".to_string()
-                            } else {
-                                format!(
-                                    "{}–{}",
-                                    format::fmt_time_utc(occ.start),
-                                    format::fmt_time_utc(occ.end)
-                                )
-                            };
-                            ui.label(RichText::new(when).color(GOLD).size(12.5));
-                            let link = ui.add(
-                                egui::Label::new(RichText::new(&occ.title).color(TEXT).size(13.0))
-                                    .sense(Sense::click()),
-                            );
-                            if link.hovered() {
-                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            if link.clicked() {
-                                cmds.push(DayCmd::OpenDoc(occ.doc_id));
-                            }
-                        });
-                    }
-                    ui.add_space(8.0);
-                    ui.separator();
-
-                    // --- Tasks ---------------------------------------------
-                    ui.label(RichText::new("Tasks").color(GOLD).size(13.5).strong());
-                    if tasks.is_empty() {
-                        theme::hint_text(ui, "No open tasks scheduled for this day.");
-                    }
-                    for (id, title, priority, due) in &tasks {
-                        ui.horizontal(|ui| {
-                            let mut checked = false;
-                            if ui.checkbox(&mut checked, "").changed() {
-                                cmds.push(DayCmd::CompleteTask(*id));
-                            }
-                            let (dot_rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                            ui.painter().circle_filled(
-                                dot_rect.center(),
-                                3.6,
-                                priority_color(*priority),
-                            );
-                            let link = ui.add(
-                                egui::Label::new(RichText::new(title).color(TEXT).size(13.0))
-                                    .sense(Sense::click()),
-                            );
-                            if link.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            if link.clicked() {
-                                cmds.push(DayCmd::OpenDoc(*id));
-                            }
-                            if let Some(due) = due {
-                                ui.label(
-                                    RichText::new(format!("due {due}")).color(MUTED).size(11.5),
-                                );
-                            }
-                        });
-                    }
-                    ui.horizontal(|ui| {
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut day.new_task)
-                                .hint_text("Add task…")
-                                .desired_width((ui.available_width() - 64.0).max(120.0)),
-                        );
-                        let enter =
-                            resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if ui.add(theme::ghost_button("Add")).clicked() || enter {
-                            let title = day.new_task.trim().to_string();
-                            if !title.is_empty() {
-                                cmds.push(DayCmd::AddTask(title));
-                                day.new_task.clear();
-                            }
-                        }
-                    });
-                    ui.add_space(8.0);
-                    ui.separator();
-
-                    // --- Journal -------------------------------------------
-                    let mut open_journal = false;
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Journal").color(GOLD).size(13.5).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(theme::ghost_button("Open journal")).clicked() {
-                                open_journal = true;
-                            }
-                        });
-                    });
-                    ui.scope(|ui| {
-                        ui.visuals_mut().extreme_bg_color = theme::input_fill();
-                        ui.add(
-                            egui::TextEdit::multiline(&mut day.journal.text)
-                                .font(FontId::proportional(13.5))
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(5)
-                                .hint_text("Write today's journal…")
-                                .margin(Margin::same(8)),
-                        );
-                    });
-                    if let Some(err) = &day.journal.error {
-                        ui.label(RichText::new(err).color(DANGER).size(11.5));
-                    }
-                    if open_journal {
-                        cmds.push(DayCmd::OpenDaily(DailyKind::Journal));
-                    }
-                    ui.add_space(8.0);
-                    ui.separator();
-
-                    // --- Plan ----------------------------------------------
-                    let mut open_plan = false;
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Plan").color(GOLD).size(13.5).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(theme::ghost_button("Open plan")).clicked() {
-                                open_plan = true;
-                            }
-                        });
-                    });
-                    ui.scope(|ui| {
-                        ui.visuals_mut().extreme_bg_color = theme::input_fill();
-                        ui.add(
-                            egui::TextEdit::multiline(&mut day.plan.text)
-                                .font(FontId::proportional(13.5))
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(5)
-                                .hint_text("Write today's plan…")
-                                .margin(Margin::same(8)),
-                        );
-                    });
-                    if let Some(err) = &day.plan.error {
-                        ui.label(RichText::new(err).color(DANGER).size(11.5));
-                    }
-                    if open_plan {
-                        cmds.push(DayCmd::OpenDaily(DailyKind::Plan));
-                    }
-                    ui.add_space(6.0);
-                });
-        });
-
-        self.day = day;
-
-        for cmd in cmds {
-            match cmd {
-                DayCmd::Close => {
-                    // close_overlay flushes and aborts (keeping the window and
-                    // dirty buffers) when saving fails.
-                    self.close_overlay();
-                    break;
                 }
-                DayCmd::OpenDoc(id) => {
-                    // Flush everything first; abort and keep the Day window on failure.
-                    if !self.flush_day_buffers(true) {
-                        self.push_toast("Could not save the day notes", ToastKind::Error);
-                        break;
-                    }
-                    self.day = DayState::new(self.today);
-                    self.overlay = None;
-                    self.open_doc_by_id(ctx, id);
-                    break;
+            }
+        }
+        if tasks.is_empty() {
+            ui.text(
+                FontKind::Body,
+                13,
+                C_DIM,
+                inner_x + 2.0,
+                ty + 19.0,
+                "No tasks scheduled.",
+            );
+        }
+        // Inline add task.
+        let add_y = ty + 17.0 + 3.0 * 20.0 + 2.0;
+        let fstyle = FieldStyle {
+            font: FontKind::Label,
+            size: 10,
+            text: C_TEXT,
+            placeholder: C_DIM,
+            line_h: 14.0,
+            pad: 4.0,
+        };
+        let task_field = Rect::new(inner_x, add_y, inner_w - 44.0, 20.0);
+        let out = text_field(
+            ui,
+            &mut day.add_task_edit,
+            &mut self.focus,
+            FOCUS_DAY_TASK,
+            task_field,
+            "Add task for this day...",
+            &fstyle,
+            true,
+        );
+        if ui.button(
+            Rect::new(task_field.x + task_field.w + 4.0, add_y, 40.0, 20.0),
+            "Add",
+            None,
+            BtnStyle::Normal,
+            true,
+        ) {
+            add_task = true;
+        }
+        if out.submitted {
+            add_task = true;
+        }
+
+        // --- Journal & Plan ---------------------------------------------------
+        let jy = add_y + 28.0;
+        ui.text(FontKind::LabelBold, 10, C_LAVENDER, inner_x, jy, "Journal");
+        if ui.button(
+            Rect::new(inner_x + inner_w - 102.0, jy - 5.0, 102.0, 19.0),
+            "Open journal",
+            None,
+            BtnStyle::Normal,
+            true,
+        ) {
+            open_journal = true;
+        }
+        let jrect = Rect::new(inner_x, jy + 17.0, inner_w, 46.0);
+        let body_style = FieldStyle {
+            font: FontKind::Body,
+            size: 13,
+            text: C_TEXT,
+            placeholder: C_DIM,
+            line_h: 15.0,
+            pad: 4.0,
+        };
+        let jout = text_field(
+            ui,
+            &mut day.journal_edit,
+            &mut self.focus,
+            FOCUS_DAY_JOURNAL,
+            jrect,
+            "How did this day feel?",
+            &body_style,
+            true,
+        );
+        if jout.changed {
+            day.journal_dirty = day.journal_edit.text != day.journal_loaded;
+            day.dirty_since = now;
+        }
+        let py = jrect.y + jrect.h + 8.0;
+        ui.text(FontKind::LabelBold, 10, C_LAVENDER, inner_x, py, "Plan");
+        if ui.button(
+            Rect::new(inner_x + inner_w - 84.0, py - 5.0, 84.0, 19.0),
+            "Open plan",
+            None,
+            BtnStyle::Normal,
+            true,
+        ) {
+            open_plan = true;
+        }
+        let prect = Rect::new(inner_x, py + 17.0, inner_w, 46.0);
+        let pout = text_field(
+            ui,
+            &mut day.plan_edit,
+            &mut self.focus,
+            FOCUS_DAY_PLAN,
+            prect,
+            "What matters most?",
+            &body_style,
+            true,
+        );
+        if pout.changed {
+            day.plan_dirty = day.plan_edit.text != day.plan_loaded;
+            day.dirty_since = now;
+        }
+        // Status / error line.
+        let status_y = prect.y + prect.h + 3.0;
+        if let Some(err) = &day.error {
+            let shown = ui.truncate(FontKind::Label, 9, err, inner_w);
+            ui.text(FontKind::Label, 9, C_RED, inner_x, status_y, &shown);
+        } else if day.journal_dirty || day.plan_dirty {
+            ui.text(FontKind::Label, 9, C_PEACH, inner_x, status_y, "Unsaved...");
+        } else {
+            ui.text(
+                FontKind::Label,
+                8,
+                C_DIM,
+                inner_x,
+                status_y + 1.0,
+                "Journal & Plan save automatically",
+            );
+        }
+
+        self.day = Some(day);
+
+        // Apply actions in order of destructiveness.
+        if add_event {
+            self.add_event_for_day(ui);
+            return;
+        }
+        if let Some(id) = complete_task {
+            self.handle_day_complete_task(id, ui);
+        }
+        if add_task {
+            self.handle_day_add_task(ui);
+        }
+        if let Some(id) = open_doc {
+            self.open_doc_from_day(id, ui);
+            return;
+        }
+        if open_journal {
+            self.open_daily_in_editor(DailyKind::Journal, ui);
+            return;
+        }
+        if open_plan {
+            self.open_daily_in_editor(DailyKind::Plan, ui);
+            return;
+        }
+        if goto_today {
+            self.open_day_flow(today, ui);
+            return;
+        }
+        if prev_day {
+            self.switch_day(-1, ui);
+            return;
+        }
+        if next_day {
+            self.switch_day(1, ui);
+            return;
+        }
+        if close {
+            self.close_day_flow(ui);
+        }
+    }
+
+    fn handle_day_complete_task(&mut self, id: Uuid, ui: &mut Ui) {
+        let _ = ui;
+        if !self.flush_day(false) {
+            self.toast("Save failed — task not completed", ToastKind::Error);
+            self.play(Sfx::Error);
+            return;
+        }
+        match self.universe.complete_task(id) {
+            Ok(completion) => {
+                let msg = match completion {
+                    TaskCompletion::Done => "Task completed".to_string(),
+                    TaskCompletion::Recurred {
+                        next_scheduled,
+                        next_due,
+                    } => match (next_due, next_scheduled) {
+                        (Some(d), _) => format!("Recurred: {}", crate::format::fmt_datetime_utc(d)),
+                        (None, Some(d)) => format!("Recurred: {}", date_to_input(d)),
+                        _ => "Recurred".to_string(),
+                    },
+                };
+                self.toast(msg, ToastKind::Success);
+                self.touch_layout();
+                self.play(Sfx::Select);
+            }
+            Err(e) => {
+                if let Some(d) = self.day.as_mut() {
+                    d.error = Some(format!("Complete failed: {e}"));
                 }
-                DayCmd::CompleteTask(id) => {
-                    // Completing a task does not discard the Day buffers; any
-                    // dirty notes stay in place and keep autosaving.
-                    self.complete_task_flow(id);
+                self.play(Sfx::Error);
+            }
+        }
+    }
+
+    fn handle_day_add_task(&mut self, ui: &mut Ui) {
+        let _ = ui;
+        let Some(day) = self.day.as_mut() else { return };
+        let title = day.add_task_edit.text.trim().to_string();
+        if title.is_empty() {
+            return;
+        }
+        let date = day.date;
+        let res = (|| -> Result<Uuid, String> {
+            let id = self
+                .universe
+                .create_doc(DocType::Task, &title)
+                .map_err(|e| e.to_string())?;
+            let mut doc = self
+                .universe
+                .get(id)
+                .cloned()
+                .ok_or_else(|| "new task missing".to_string())?;
+            let task = doc.task.get_or_insert_with(Default::default);
+            task.scheduled_date = Some(date);
+            task.scheduled_anchor = Some(date);
+            self.universe.upsert_doc(doc).map_err(|e| e.to_string())?;
+            Ok(id)
+        })();
+        match res {
+            Ok(_) => {
+                if let Some(d) = self.day.as_mut() {
+                    d.add_task_edit.clear();
+                    d.error = None;
                 }
-                DayCmd::AddEvent => {
-                    if !self.flush_day_buffers(true) {
-                        self.push_toast("Could not save the day notes", ToastKind::Error);
-                        break;
-                    }
-                    let start = format::local_datetime_to_utc(date, 9, 0);
-                    let end = format::local_datetime_to_utc(date, 10, 0);
-                    self.day = DayState::new(self.today);
-                    self.overlay = None;
-                    self.create_doc_open(ctx, DocType::Event, "Untitled event", "", move |doc| {
-                        doc.event = Some(EventData {
-                            start,
-                            end,
-                            all_day: false,
-                            location: None,
-                            reminders: Vec::new(),
-                            recurrence: None,
-                        });
-                    });
-                    break;
+                self.touch_layout();
+                self.play(Sfx::Create);
+            }
+            Err(e) => {
+                if let Some(d) = self.day.as_mut() {
+                    d.error = Some(format!("Could not add task: {e}"));
                 }
-                DayCmd::AddTask(title) => {
-                    let id = match self.universe.create_doc(DocType::Task, &title) {
-                        Ok(id) => id,
-                        Err(e) => {
-                            self.push_toast(format!("Could not add task: {e}"), ToastKind::Error);
-                            continue;
-                        }
-                    };
-                    if let Some(mut doc) = self.universe.get(id).cloned() {
-                        doc.body = "## Notes\n\n- [ ] ".to_string();
-                        if let Some(task) = doc.task.as_mut() {
-                            task.scheduled_date = Some(date);
-                        }
-                        if let Err(e) = self.universe.upsert_doc(doc) {
-                            self.push_toast(format!("Could not save task: {e}"), ToastKind::Error);
-                        }
-                    }
-                    self.births.insert(id, Instant::now());
-                    self.audio.sfx(crate::audio::Sfx::Create);
-                    self.mark_layout_dirty();
-                    self.rebuild_layout_if_dirty();
-                    self.push_toast("Task added", ToastKind::Success);
-                }
-                DayCmd::OpenDaily(kind) => {
-                    // Flush Day buffers first (abort on failure), close Day,
-                    // then open the daily doc from the freshly saved universe.
-                    if !self.flush_day_buffers(true) {
-                        self.push_toast("Could not save the day notes", ToastKind::Error);
-                        break;
-                    }
-                    let existed = self
-                        .universe
-                        .docs
-                        .iter()
-                        .any(|d| d.doc_type == kind.doc_type() && d.daily_date == Some(date));
-                    match self.universe.ensure_daily_doc(date, kind) {
-                        Ok(id) => {
-                            if !existed {
-                                self.births.insert(id, Instant::now());
-                                self.audio.sfx(crate::audio::Sfx::Create);
-                            }
-                            self.mark_layout_dirty();
-                            self.rebuild_layout_if_dirty();
-                            self.day = DayState::new(self.today);
-                            self.overlay = None;
-                            self.open_doc_by_id(ctx, id);
-                        }
-                        Err(e) => self.push_toast(
-                            format!("Could not open daily document: {e}"),
-                            ToastKind::Error,
-                        ),
-                    }
-                    break;
-                }
-                DayCmd::SwitchDate(new_date) => {
-                    // Same re-anchor + flush + camera fly path as clicking a
-                    // date in Calendar, so crossing the ±30/+90 window works.
-                    let _ = self.open_day(new_date);
-                    break;
-                }
+                self.play(Sfx::Error);
             }
         }
     }
 }
 
+/// Format a date for the Day window error/tests.
+pub fn day_label(date: NaiveDate) -> String {
+    fmt_date(date)
+}
+
+/// Local "now" helper kept for parity with the old app's day computation.
+pub fn local_today() -> NaiveDate {
+    Local::now().date_naive()
+}
+
+/// Parse a due string as a local datetime (re-exported for tests).
+pub fn day_parse_due(s: &str) -> Result<chrono::DateTime<Utc>, String> {
+    parse_local_datetime(s)
+}
+
+/// UTC now (for tests).
+pub fn utc_now() -> chrono::DateTime<Utc> {
+    Utc::now()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn failed_day_flush_preserves_text_and_retries_after_fix() {
-        let root = std::env::temp_dir().join(format!("quazar-day-flush-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let mut universe = Universe::create(&root.join("vault"), "Test", "gargantua").unwrap();
-        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 26).unwrap();
+    fn month_grid_is_monday_first_and_has_six_weeks() {
+        // December 2026 starts on a Tuesday → grid starts Monday 30 Nov 2026.
+        let cells = month_grid(2026, 12);
+        assert_eq!(cells.len(), 42);
+        assert_eq!(cells[0], NaiveDate::from_ymd_opt(2026, 11, 30).unwrap());
+        assert_eq!(cells[0].weekday(), chrono::Weekday::Mon);
+        assert_eq!(cells[1], NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
+        assert_eq!(cells[41].weekday(), chrono::Weekday::Sun);
+        assert!(cells.contains(&NaiveDate::from_ymd_opt(2026, 12, 31).unwrap()));
+        assert_eq!(cells[41], NaiveDate::from_ymd_opt(2027, 1, 10).unwrap());
 
-        // First save lazily creates the daily doc.
-        let mut buf = DayBuf {
-            loaded: true,
-            text: "first".into(),
-            ..Default::default()
-        };
-        assert!(save_day_buffer(
-            &mut universe,
-            date,
-            DailyKind::Journal,
-            &mut buf,
-            true
-        ));
-        let id = buf.doc_id.expect("daily doc lazily created");
-        assert_eq!(universe.get(id).unwrap().body, "first");
+        // February 2024 (leap year) starts on a Thursday.
+        let feb = month_grid(2024, 2);
+        assert_eq!(feb[0], NaiveDate::from_ymd_opt(2024, 1, 29).unwrap());
+        assert!(feb.contains(&NaiveDate::from_ymd_opt(2024, 2, 29).unwrap()));
+        assert_eq!(feb[0].weekday(), chrono::Weekday::Mon);
 
-        // Make the vault docs directory read-only so the next write fails.
-        let docs_dir = universe.docs_dir();
-        let vault_dir = universe.dir.clone();
-        std::fs::set_permissions(&docs_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-        std::fs::set_permissions(&vault_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-
-        buf.text = "second".into();
-        buf.dirty_since = None;
-        buf.error = None;
-        let saved = save_day_buffer(&mut universe, date, DailyKind::Journal, &mut buf, true);
-
-        // Restore permissions before asserting so cleanup always works.
-        std::fs::set_permissions(&vault_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::set_permissions(&docs_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        assert!(!saved, "write to a read-only vault must fail");
-        assert_eq!(buf.text, "second", "buffer text must be preserved");
-        assert_eq!(buf.saved_text, "first");
-        assert_ne!(buf.text, buf.saved_text, "failed buffer stays dirty");
-        assert!(
-            buf.error
-                .as_deref()
-                .is_some_and(|e| e.starts_with("Could not save")),
-            "error surfaced: {:?}",
-            buf.error
-        );
-        assert_eq!(universe.get(id).unwrap().body, "first");
-
-        // A forced flush retries (even though the same text failed before) and
-        // succeeds once the vault is writable again.
-        let saved = save_day_buffer(&mut universe, date, DailyKind::Journal, &mut buf, true);
-        assert!(saved, "forced retry must succeed: {:?}", buf.error);
-        assert_eq!(buf.saved_text, "second");
-        assert!(buf.error.is_none());
-        assert_eq!(universe.get(id).unwrap().body, "second");
-
-        let _ = std::fs::remove_dir_all(&root);
+        // Month starting on Monday has no leading days from the previous month.
+        let jun = month_grid(2026, 6);
+        assert_eq!(jun[0], NaiveDate::from_ymd_opt(2026, 6, 1).unwrap());
+        assert_eq!(jun[0].weekday(), chrono::Weekday::Mon);
     }
 
     #[test]
-    fn lazy_daily_creation_failure_keeps_buffer_retryable() {
-        let root = std::env::temp_dir().join(format!("quazar-day-lazy-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let mut universe = Universe::create(&root.join("vault"), "Test", "gargantua").unwrap();
-        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
-        let docs_dir = universe.docs_dir();
-        std::fs::set_permissions(&docs_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    fn calendar_month_navigation_wraps_years() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
+        let mut c = CalendarState::new(today);
+        assert_eq!((c.year, c.month), (2026, 12));
+        c.next_month();
+        assert_eq!((c.year, c.month), (2027, 1));
+        c.prev_month();
+        c.prev_month();
+        assert_eq!((c.year, c.month), (2026, 11));
+        for _ in 0..24 {
+            c.prev_month();
+        }
+        assert_eq!((c.year, c.month), (2024, 11));
+        c.goto_today();
+        assert_eq!((c.year, c.month, c.selected), (2026, 12, today));
+    }
 
-        let mut buf = DayBuf {
-            loaded: true,
-            text: "new draft".into(),
-            dirty_since: None,
-            ..Default::default()
-        };
-        let saved = save_day_buffer(&mut universe, date, DailyKind::Plan, &mut buf, true);
-        std::fs::set_permissions(&docs_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(!saved);
-        assert!(buf.doc_id.is_none());
-        assert_eq!(buf.text, "new draft");
-        assert!(buf.error.is_some());
+    #[test]
+    fn temporal_anchor_only_moves_when_date_outside_window() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
+        let anchor = today;
+        assert_eq!(reanchor_for(anchor, today, today), anchor);
+        assert_eq!(
+            reanchor_for(anchor, today, today - Duration::days(30)),
+            anchor
+        );
+        assert_eq!(
+            reanchor_for(anchor, today, today + Duration::days(90)),
+            anchor
+        );
+        let far_past = today - Duration::days(31);
+        assert_eq!(reanchor_for(anchor, today, far_past), far_past);
+        let far_future = today + Duration::days(91);
+        assert_eq!(reanchor_for(anchor, today, far_future), far_future);
+    }
 
-        let saved = save_day_buffer(&mut universe, date, DailyKind::Plan, &mut buf, true);
-        assert!(saved, "retry creates doc: {:?}", buf.error);
-        let id = buf.doc_id.expect("doc created on retry");
-        assert_eq!(universe.get(id).unwrap().body, "new draft");
-        let _ = std::fs::remove_dir_all(&root);
+    #[test]
+    fn helper_functions_do_not_panic() {
+        let d = NaiveDate::from_ymd_opt(2026, 12, 26).unwrap();
+        assert_eq!(day_label(d), "26 Dec 2026");
+        assert_eq!(local_today(), Local::now().date_naive());
+        assert!(day_parse_due("nope").is_err());
+        let _ = utc_now();
+        // Invalid month is clamped by month_grid via from_ymd_opt fallback.
+        let _ = month_grid(2026, 0);
+        let _ = month_grid(2026, 99);
+        let _ = fmt_date(d);
+        let _ = fmt_time_utc(Utc::now());
     }
 }

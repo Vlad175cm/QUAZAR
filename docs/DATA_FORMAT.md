@@ -9,7 +9,7 @@ QUAZAR is **file-first**: every document is a Markdown file with YAML frontmatte
 | `~/.config/quazar/config.toml` | Global application settings and optional Argon2 password hash |
 | `~/.local/share/quazar/vaults/<universe-dir>/` | One independent universe (vault) |
 | `~/.local/state/quazar/quazar.log` | Rolling technical log (no document titles, bodies or URLs) |
-| `~/.local/state/quazar/ui_state.json` | Small UI-only state: camera pose, first-use hint flag, last seen year |
+| `~/.local/state/quazar/ui_state.json` | Small UI-only state: 2D camera `[center.x, center.y, zoom]`, first-use hint flag, last seen year |
 | `~/.cache/quazar/` | Reserved for caches |
 
 The default vault root can be changed with `vault_root` in `config.toml`. The project source in `~/QUAZAR` is never mixed with personal data.

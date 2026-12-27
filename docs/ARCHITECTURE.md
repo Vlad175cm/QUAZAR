@@ -1,100 +1,106 @@
-# QUAZAR — Architecture
+# QUAZAR Pixel Edition — Architecture
 
 ## Overview
 
-QUAZAR is a single-binary offline Linux desktop application written in Rust. It combines a headless knowledge-base core with a custom 3D renderer and an on-demand egui interface.
+QUAZAR is a single-binary offline Linux desktop application written in Rust. The **Pixel Edition** (2026-12-27 redesign) keeps the reviewed headless knowledge core (`quazar-core`) and replaces the former 3D/eframe/egui renderer with a lightweight 2D pixel client built on **macroquad 0.4.16** and a custom pixel UI toolkit.
 
 ```
-┌─────────────────────────────────────────────────────────────────────┐
-│ quazar-app (eframe 0.31 / egui 0.31 / wgpu 24 / winit 0.30)         │
-│                                                                     │
-│  app.rs ── state, scene snapshot builder, interaction, auto-save    │
-│  ui/    ── radial menu, editor, search, calendar/day, missions,     │
-│            projects, universes, settings, lock screen, HUD          │
-│  layout.rs ─ deterministic positions of stars, planets, dates       │
-│  camera.rs ─ orbit/fly camera + smooth transitions                  │
-│  scene3d.rs ─ GPU-agnostic scene snapshot (stars/lines/meshes)      │
-│  render/  ─ egui_wgpu callback: HDR scene → bloom → LDR composite   │
-│  audio.rs ─ rodio loops + SFX (graceful fallback)                   │
-└───────────────────────────────┬─────────────────────────────────────┘
-                                │
-┌───────────────────────────────▼─────────────────────────────────────┐
-│ quazar-core (no GPU, no network, no UI)                             │
-│  model, markdown, universe, index (SQLite/FTS5), links, search,     │
-│  tasks, calendar, constellations, attachments, backup, import/     │
-│  export, config, Argon2 lock hash, demo seed                        │
-└───────────────────────────────┬─────────────────────────────────────┘
-                                │
-              XDG filesystem: Markdown vaults + SQLite index
+┌──────────────────────────────────────────────────────────────────────────┐
+│ quazar-app  (macroquad 0.4.16, 2D, custom pixel widgets)                 │
+│                                                                          │
+│  main.rs     CLI, single-instance lock, window conf, macroquad loop      │
+│  app.rs      QuazarApp state, input/click pipeline, flights, lock,       │
+│              effects, auto-backup, reminders, snapshots/scenarios        │
+│  gfx.rs      720×450 RenderTarget → integer nearest ×2 blit; fonts;      │
+│              ornate pixel window frames, octagonal buttons, text input,  │
+│              scroll areas, tabs, checkboxes, tooltips, toasts            │
+│  input.rs    window→logical mouse mapping, hit grids, keyboard, TextEdit │
+│  camera.rs   2D camera: center, quantized zoom steps, fly_to, parallax   │
+│  world.rs    deterministic 2D layout: stars, planets, constellations,    │
+│              Temporal Space, comets, links, parallax star/asteroid fields │
+│  scene.rs    rendering the pixel cosmos, selection/hover, effects        │
+│  effects.rs  pixel particle rings for births, supernovae, portal         │
+│  audio.rs    macroquad audio: 2 chiptune loops + 13 SFX, volume/mute     │
+│  assets.rs   embedded fonts/sprites/icons/WAV via include_bytes!         │
+│  ui/         hud, radial (+ New submenu), editor, preview, search,       │
+│              calendar + Day, tasks/missions/projects/universes/help,     │
+│              settings (6 tabs), lock screen                              │
+│  format.rs, markdown_view.rs, backup_rotation.rs, ui_state.rs, cli.rs    │
+└──────────────────────────────────┬───────────────────────────────────────┘
+                                   │
+┌──────────────────────────────────▼───────────────────────────────────────┐
+│ quazar-core (unchanged, 116 tests, no GPU/network/UI)                    │
+│  model, markdown, universe, index (SQLite/FTS5), links, search, tasks,   │
+│  calendar + anchored/DST recurrence, constellations, attachments, trash, │
+│  backup/restore, import/export, config + Argon2 lock, demo seed          │
+└──────────────────────────────────┬───────────────────────────────────────┘
+                                   │
+                 XDG filesystem: Markdown vaults + SQLite index
 ```
 
-## Rendering pipeline
+## Pixel rendering pipeline
 
-`eframe` owns the window, event loop, wgpu device/queue and the final egui render pass. QUAZAR renders its 3D world offscreen inside an `egui_wgpu::CallbackTrait::prepare` using the command encoder provided by egui-wgpu, then draws the finished LDR frame as a full-screen quad in `paint`.
+1. **Logical canvas:** everything (cosmos, HUD, windows, text, icons) is rendered into a 720×450 `RenderTarget` with nearest filtering. The world camera is a `Camera2D` over logical coordinates; UI is drawn in screen-space logical pixels.
+2. **Integer scaling:** the window (default 1440×900, resizable, F11/--fullscreen) displays the render target at `scale = max(1, floor(min(w/720, h/450)))` with nearest-neighbour filtering, centred with letterboxing. On a 1440×900 screen this is exactly ×2. Window mouse coordinates are converted to logical canvas coordinates through the same scale/offset.
+3. **Parallax cosmos:**
+   - deterministic procedural star layers (hundreds of 1–2 px twinkling stars at depths 0.10/0.22/0.40, count/brightness scaled by `1 − exp(−docs/40)`);
+   - generated semi-transparent nebula sprites (`nebula_a/b.png`) at parallax 0.3–0.6; generated asteroids at 0.7;
+   - main world layer at 1.0: pixel black hole (144×96), planets, doc stars, constellation groups/beacons, links, date stars and comets.
+   - empty first launch: plain deep-indigo background, black hole and the fading `Click the singularity` hint only (no HUD, no sky, no nebula).
+4. **Pixel UI toolkit (`gfx.rs`):** 9-slice-style ornate frames drawn procedurally with crisp rectangles (dark indigo fill, dark outer edge, violet/pink inner lines, gold corner gems, title bar with icon and close ×), octagonal radial buttons, beveled pixel buttons, tabs, checkboxes, cycle selectors, sliders, scroll regions with pixel scrollbars, text inputs with caret, tooltips and toasts. Fonts: Press Start 2P (headings/buttons), Silkscreen (labels/HUD), Pixelify Sans (body); all loaded from embedded TTF bytes; text is clipped/wrapped to its panel.
+5. **Assets embedded:** every font, sprite, icon and WAV is compiled into the binary via `include_bytes!`; installing the app copies only the binary, desktop entry and icons.
 
-Per frame, in `prepare`:
+## World model (2D)
 
-1. **Scene pass** → `Rgba16Float` HDR color (scaled by dynamic resolution, 0.67–1.0) + `Depth32Float`.
-   - Full-screen **Gargantua shader**: ray from camera through pixel; analytic gravitational lensing (two-segment bent ray), shadow for rays with impact parameter `b < b_crit`, photon ring, procedural turbulent accretion disk with Doppler beaming, lensed top/bottom arcs, palette colors, procedural background starfield/nebula whose density comes from `SceneSnapshot.star_density`.
-   - **Meshes** (Sculta GLB models: planets, comets, beacons, portal station) with depth test and write, lit by the black hole as a warm point light at the origin plus cool ambient.
-   - **Stars** (instanced billboards, additive, depth-tested, no depth write): document stars, date stars, Today ring, supernova shockwave, pulse rings, dust.
-   - **Lines** (additive line list): gravitational links and constellation lines; highlighted links are brighter and bloom.
-2. **Bloom chain**: bright-pass/downsample pyramid (half → 1/16) and tent-filter upsample; additive combine with HDR scene.
-3. **Composite pass** → native-resolution LDR texture (`Rgba8UnormSrgb` when the egui target is sRGB, else manual gamma). Applies exposure, ACES tone mapping, vignette and subtle film grain/dither.
+- **Camera:** world origin at the black hole; default centre (0,0), zoom 1.0 (720×450 logical view). Zoom steps `[0.5, 0.75, 1.0, 1.25, 1.5, 2.0]`; smooth interpolation; wheel zoom anchored at cursor; WASD/arrows/drag pan; Shift speeds movement; Home flies to the black-hole pose; `fly_to(pose, secs)` for cinematic star flights; input cancels flights; closing docs/search selection returns to the stored pose.
+- **Black hole:** at world origin, sprite 144×96; hover ellipse and click open the radial menu.
+- **Document stars:** deterministic positions derived from UUID + type:
+  - projects: planets on lower-left/lower-right arc (`planet_terran/ringed/ice.png`), member docs orbit each planet; project doc = planet;
+  - constellations: clusters on the upper arc with chain links, sparkle beacon and uppercase pixel label (labels hidden while any window/radial/lock is open);
+  - remaining docs: ten type sectors on an outer ellipse avoiding the central black hole, planets and temporal lane (all within the default view at zoom 1);
+  - colors by type; tasks due within 48 h pulse; idle documents dim after `star_dimming_days` (configurable, can be disabled); hover/selection/connection highlights.
+- **Temporal Space:** only when `UniverseMeta.temporal_visible` is true (set on first Calendar/Day open). Dates `anchor − 30 … anchor + 90` sit in a compressed horizontal band below the black hole; past amber on the left, future blue on the right, today gold ring; events are comets offset above their date; today's actual offset controls color regardless of anchor.
+- **Links:** `universe.link_edges()` drawn as 1 px pixel lines; edges touching the active (hovered/selected/open) document turn bright gold; constellation chains are fainter.
+- **Effects:** new-doc sparkle rings; project-completion supernova (expanding pixel rings + particles); portal flash on universe switch; new-year burst; reduced-motion shortens/disables motion.
 
-In `paint`, a tiny full-screen pipeline samples the composite texture into the egui render pass. egui then draws all windows, labels, menus and overlays on top at native resolution.
+## Interaction & click pipeline
 
-### Performance strategy
+The previous 3D build suffered from dead mouse clicks (egui rejected clicks when press/release moved slightly or was held too long, and the background widget was not hit-tested). The pixel client uses explicit, edge-triggered input:
 
-- Target: **≥ 60 FPS at 1440×900 on High** on the Intel HD 6000 development machine.
-- The black hole shader avoids ray-marching geodesics: one bent two-segment ray, one or two disk samples, compact 3–4 octave value-noise FBM, cheap cell-hash background stars. The known-working prototype runs ~60 FPS at native resolution on the target GPU.
-- Dynamic internal resolution: the app measures real frame rate over a short window; below 57 FPS it steps 3D render scale down by 0.04 (floor 0.67), above 59.2 FPS it recovers up to 1.0. egui and the final composite remain at native resolution, so text stays sharp.
-- Bloom runs at reduced resolution with few passes; empty buffers are avoided; targets are recreated only on resize.
-- Only visible document entities become GPU instances (hundreds–thousands, not millions); the decorative background is entirely procedural in the shader.
+- Each frame builds an `InputFrame` with logical mouse position, pressed/released/held/down state, wheel delta, modifier keys and typed characters.
+- **UI first:** the topmost active window (or radial/submenu/lock) consumes the pointer inside its rect. Buttons and controls act on **left press** while hovered; text fields set focus on press and place the caret; wheel scrolls the hovered window/scroll region.
+- **Scene clicks:** on press over unobstructed space the target under the cursor (document star, planet, date star, comet, black hole) is remembered; camera drag begins only after the pointer moves more than a few logical pixels while held; on release without drag the remembered target activates. No timing thresholds, so slow clicks and small pointer jitter do not break clicks.
+- Keyboard input goes to the focused text field (if any) or global shortcuts; camera keys are ignored while typing. Esc closes the topmost layer in order: submenu → radial → overlay → editor → search selection.
+- Hit-test helpers are pure functions with unit tests (window→logical mapping, button/radial/BH/star/temporal hits, click consumption).
 
-## Scene model and layout
+## Feature windows
 
-`quazar-app` converts core documents into deterministic scene objects every time data changes:
-
-- **Black hole** at world origin; disk lies in the `y = 0` plane, `r_in = 2.7`, `r_out = 12.5` in shader units. The default camera orbits from `(0, 2.35, 19)` looking at `(0, 0.2, 0)` with 46° vertical FOV.
-- **Project planets**: each project document is a Sculta planet at a deterministic angle/radius around the black hole. Documents with `project_id` orbit that planet as a local cluster. Planet completion triggers a supernova star billboard at the planet position.
-- **Constellations**: constellation centers are spaced around the upper shell; member documents cluster around the beacon; constellation lines + Sculta beacon mesh mark the group.
-- **Document clusters**: remaining documents are grouped by type sector around the black hole (radius 22–36), deterministic from UUID. Color encodes document type.
-- **Temporal Space** (only after first opening Calendar/Temporal): dates from `anchor − 30` to `anchor + 90` days sit on a curved temporal band below the black hole (`x` grows from past to future, non-linear compression, today at origin with a gold ring). Events appear as Sculta comets offset above their date star. Past/future use different palette accents; Today pulses.
-- **Background density**: `star_density = 1 − exp(−doc_count / 28)` (0 for an empty universe). Empty universe → only the black hole and the first-use hint.
-- **Links**: `[[wikilinks]]` resolved by core create scene lines between document stars. When a document is hovered/selected/opened, its linked documents and lines are highlighted.
-- **Idle dimming**: if enabled, documents not opened for more than `star_dimming_days` get reduced intensity (configurable, default 30 days). Approaching deadlines (< 48 h) add a pulse. Reduced motion disables pulses/supernova motion/star birth bursts.
-
-## Interaction flow
-
-- The 3D view is drawn first; egui receives input on top. Camera control only reacts when egui does not want pointer/keyboard input, so typing in the editor never moves the camera.
-- **Picking**: project document stars, date stars, comets, and the black hole to screen coordinates using the current camera matrices. Hover shows a glass tooltip (title, type, excerpt). Clicking a star stores the current camera pose, flies the camera to the star, opens the floating editor; closing restores the stored pose.
-- **Radial menu**: clicking the black hole opens an 11-item animated menu centered on the projected singularity. Actions either create a document and open the editor, or open one of the floating overlays. It is the only global navigation mechanism.
-- **Search**: FTS5 results in a floating palette; selecting a result stores camera pose, flies to the star, selects it and highlights linked documents. A second Enter/Open opens the editor.
-- **Temporal Space** is hidden until the user first opens Calendar/Temporal; this flips `UniverseMeta.temporal_visible` and saves it.
-- **Universes**: switching saves the current universe, opens another vault folder, resets the camera, and plays a portal flash/SFX.
-- **Lock screen**: when `AppConfig.password_hash` is set, startup (if lock_on_startup), `Ctrl+L`, or idle timeout locks the UI. The lock screen renders the same 3D scene with a slow cinematic orbit around the black hole, a dim overlay and a centered glass prompt; a failed attempt plays a soft red edge pulse, shakes the card and clears the field, while a successful Argon2 verification fades the UI back in and flies the camera to the saved pose. Pending editor/day buffers are flushed first; if saving fails, locking is aborted so nothing is lost. The vault remains plain Markdown on disk.
+- **Radial menu:** 8 octagonal buttons anchored to the black hole screen position: New Note (top), Calendar (upper right), Tasks (right), Search (lower right), Universes (bottom), Missions (lower left), Projects (left), Settings (upper left). New Note opens a 2×4 submenu: Note, Journal, Plan, Task, Event, Diary, Knowledge, List. Hover highlights; outside click/Esc closes.
+- **HUD:** shown when not locked and (`!docs.is_empty()` or hint dismissed): top-left logo + `QUAZAR` + `Your personal universe`; top-right local clock `HH:MM` and `27 DEC 2026`; bottom-left key-cap hints (WASD Move, Drag Pan, Wheel Zoom, Esc Back); bottom-right small pixel planet. F3 diagnostics overlay on demand.
+- **Editor:** right-side floating ornate window (~356×398 logical) with title bar and tabs `Write` / `Details`. Write: editable title, Source/Preview toggle, Save, Add subtask; scrollable source text editor or rendered Markdown preview (headings, lists, clickable checkboxes via pulldown-cmark offsets, code blocks, tables, quotes, wikilinks, attachment thumbnails). Details: type converter (clears stale structured metadata), tags, project/constellation cyclers (+ create constellation), attachments (path add/remove), backlinks, type-specific fields (Task: status/priority/due/scheduled/recurrence/reminders/checklist/Complete; Event: start/end/all-day with inclusive end/location/recurrence/reminders; Project: progress/complete → supernova; Mission: editable stages + progress). Autosave 0.5 s after changes; save failures keep the draft and block closing; Delete moves to trash.
+- **Search:** palette with auto-focused field, type filter, live FTS5 results; Up/Down/Enter/click; first action flies camera to star + highlights links; second Enter/Open opens editor.
+- **Calendar & Day:** Monday-first month grid, today highlight, event/task markers, upcoming list; opening reveals Temporal Space. Day window: events (+Event), tasks (complete/add), lazy Journal/Plan autosaving text areas, Open journal/plan, prev/next day.
+- **Tasks / Missions / Projects / Universes / Help:** dedicated ornate windows; task grouping Overdue/Today/Upcoming/No date with quick add; mission/planet progress rows and creation; universe switch/create/demo/backup with portal flash; F1 shortcut reference.
+- **Settings:** six tabs — General (quality preset, diagnostics, reduce motion, dim idle stars + days, camera speed), Audio (mute, master/music/SFX, test SFX), Security (set/change/remove password with save-then-commit rollback, idle-lock minutes, Lock now, plain-Markdown note), Data (daily auto-backups toggle, backup now + list, import/export Markdown paths, rebuild index, trash restore/empty), Constellations (delete/list/create), About.
+- **Lock screen:** Argon2 verification; triggers on startup (if configured), Ctrl+L, or idle timeout; flushes editor/day buffers first (aborts lock on save failure); hides HUD/windows; drifting pixel cosmos + dark overlay + ornate card; wrong password → red flash + shake + `Access denied`; success → camera returns; Quit exits cleanly.
 
 ## Data flow & persistence
 
-- **Source of truth**: `quazar-core::Universe` loads every `docs/*.md` file (YAML frontmatter + Markdown body), keeps them in memory, and rebuilds the SQLite/FTS5 index on open. Every mutation (`create_doc`, `upsert_doc`, `rename_doc`, `delete_doc`, `complete_task`, attachments, constellations, reminders, etc.) writes the Markdown file atomically and updates the index.
-- **Auto-save**: the editor keeps a working copy of the open document; 500 ms after the last edit (or on `Ctrl+S`/close) it calls `upsert_doc`. Pending edits are flushed before closing, switching documents/universes, or locking. If writing fails, the editor stays open with the unsaved buffer and shows a persistent error.
-- **Daily docs**: `ensure_daily_doc(date, Journal|Plan)` creates the Markdown file lazily; the Day view opens buffers only when the user types.
-- **Attachments**: allowlisted files ≤ 25 MB are copied to `attachments/<doc-uuid>/<sha12>-<name>` and referenced from frontmatter; no symlinks or traversal.
-- **Backups**: at startup `quazar-app::backup_rotation` creates a zip snapshot in `backups/` if none exists from the last 24 hours, then prunes older snapshots down to the newest 7 plus the newest snapshot of each of up to 4 older ISO weeks. Manual “Backup now” exists in Settings → Data and Universes. Core provides safe zip-slip/bomb-protected `restore_backup` (covered by tests); the v1 Settings UI creates and lists backups but has no one-click restore button. Import/export of a Markdown folder is available in Settings.
-- **Config**: `AppConfig` in `~/.config/quazar/config.toml` (vault root, current universe, quality, volumes, dimming, lock settings, Argon2 hash). Runtime state: logs in `~/.local/state/quazar/`.
+`quazar-core` remains the single source of truth: Markdown + YAML frontmatter in `docs/`, attachments under `attachments/<doc-uuid>/`, SQLite + FTS5 as rebuildable index, atomic writes, trash, zip backups, import/export. The app holds an in-memory editor draft and flushes with `upsert_doc` after 0.5 s idle or on close/save/destructive transitions; failures keep the draft. Day buffers use the same lazy daily-doc helpers and failure semantics. `ui_state.json` stores only UI state (hint flag, last seen year, camera pose). Config is saved atomically on every settings change; password changes mutate a clone and persist before committing.
+
+## Reliability, shutdown & focus
+
+- **Single instance:** startup acquires an exclusive lock (`$XDG_RUNTIME_DIR/quazar.lock`, PID/liveness checked); a second launch prints a message and exits without opening a window.
+- **Clean exit:** closing the window (including the window manager close shortcut), `Quit` buttons, or lock-screen `Quit` stops audio, saves config/state, releases the lock and terminates the process (`std::process::exit(0)` after cleanup). No background threads or child processes remain, so window focus returns to the window manager normally and repeated launches do not stack hidden windows.
+- **Default windowed:** default mode is a normal 1440×900 window (fills the target 1440×900 screen) instead of borderless fullscreen; `--fullscreen`/F11 are optional. This avoids the compositor focus/fullscreen issue observed with the old build.
 
 ## Security & offline guarantees
 
-- No HTTP client, no listening sockets, no telemetry, no update checks, and no external process launching: QUAZAR never calls `xdg-open` or a browser; external links and remote images in Markdown are never opened or fetched. Reminders are in-app (toast + pulsing star), not desktop notifications.
-- Markdown preview never executes raw HTML; external resources are not fetched; link schemes are allowlisted.
-- Attachments reject symlinks, path traversal (`..`), executables/scripts/SVG/HTML by allowlist; `attachment_path` verifies canonical containment inside the vault.
-- Password is only a UI lock (Argon2id PHC hash in config); vault files stay plaintext and readable outside the app (explicit user decision).
-- Logs never contain document titles, bodies, URLs from notes, or password hashes.
+Unchanged from the core design: no network code or external launchers; Markdown raw HTML never executed; remote images never fetched; allowlisted attachments with path/symlink/size protections; Argon2id interface-lock hash only; logs omit document content/titles; backups protected against zip-slip/zip-bomb and validated before swapping; export replaces only recognized prior exports and never unrelated directories.
 
 ## Crates
 
-| Crate | Depends on | Responsibility |
+| Crate | Key dependencies | Responsibility |
 |---|---|---|
-| `quazar-core` | serde, rusqlite (bundled), pulldown-cmark, argon2, zip, chrono, uuid, sha2, directories | Domain model, Markdown/frontmatter, vault storage, index/search, tasks, calendar, links, attachments, backup, config/password, demo seed |
-| `quazar-app` | eframe/egui/wgpu, glam, gltf, rodio, quazar-core | Renderer, shaders, models, audio, camera, layout, UI, lock screen, app state |
+| `quazar-core` | serde, rusqlite (bundled), pulldown-cmark, argon2, zip, chrono, uuid, sha2, directories, toml | Unchanged headless vault/search/tasks/calendar/links/attachments/backups/config/password/demo |
+| `quazar-app` | macroquad 0.4.16 (audio), quazar-core, chrono, serde/serde_json, uuid, pulldown-cmark, log/env_logger | Pixel renderer, pixel UI toolkit, 2D world/camera, audio, lock screen, app state |

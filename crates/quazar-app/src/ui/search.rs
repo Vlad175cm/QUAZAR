@@ -1,295 +1,414 @@
-//! Floating search palette (FTS5 via `quazar-core`, live results, type filter).
+//! Search palette: auto-focused query field, type filter, live FTS results.
+//! Enter (or clicking a row) closes the palette, flies to the star and
+//! highlights it with its links; a second Enter / click on the star / `Open`
+//! opens the editor.
 
-use std::time::Instant;
-
-use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
-};
-use quazar_core::DocType;
-
-use crate::app::QuazarApp;
-use crate::format;
-use crate::layout;
-use crate::theme::{self, Icon, GOLD, GOLD_BRIGHT, MUTED, TEXT};
-use crate::ui::{centered_x, glass_window, Overlay};
-
-const OUTER_W: f32 = 680.0;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SearchCmd {
-    Select(Uuid),
-    OpenEditor(Uuid),
-}
-
+use macroquad::prelude::*;
+use quazar_core::{DocType, SearchHit};
 use uuid::Uuid;
 
+use crate::app::{OverlayKind, QuazarApp, ToastKind};
+use crate::audio::Sfx;
+use crate::camera::{Camera, CameraPose};
+use crate::gfx::{
+    text_field, with_alpha, BtnStyle, FieldStyle, FontKind, Ui, C_BORDER_DARK, C_DIM, C_GOLD,
+    C_GOLD_BRIGHT, C_INSET, C_LAVENDER, C_MUTED, C_PANEL_3, C_PINK, C_PURPLE_DIM, C_TEXT,
+};
+use crate::input::TextEdit;
+use crate::ui::editor::doc_icon;
+use crate::world::doc_pos;
+
+pub const FOCUS_SEARCH_QUERY: u64 = 40;
+/// Palette rectangle (floating near the top center).
+pub const SEARCH_RECT: Rect = Rect {
+    x: 136.0,
+    y: 24.0,
+    w: 448.0,
+    h: 322.0,
+};
+pub const SEARCH_ROW_H: f32 = 26.0;
+pub const SEARCH_VISIBLE_ROWS: usize = 8;
+
+/// Search palette state.
+#[derive(Clone, Debug, Default)]
+pub struct SearchState {
+    pub query: TextEdit,
+    /// 0 = Any type, 1..=11 = `DocType::ALL[i - 1]`.
+    pub filter_idx: usize,
+    pub results: Vec<SearchHit>,
+    pub last_key: String,
+    pub selected: usize,
+    pub scroll: f32,
+    /// Document highlighted in the scene from a previous search activation.
+    pub sel_doc: Option<Uuid>,
+    /// Camera pose before search flew anywhere (used as return pose).
+    pub saved_pose: Option<CameraPose>,
+    pub error: Option<String>,
+}
+
+impl SearchState {
+    pub fn filter(&self) -> Option<DocType> {
+        if self.filter_idx == 0 {
+            None
+        } else {
+            DocType::ALL.get(self.filter_idx - 1).copied()
+        }
+    }
+
+    pub fn filter_label(&self) -> &'static str {
+        match self.filter() {
+            None => "Any type",
+            Some(t) => t.label(),
+        }
+    }
+}
+
 impl QuazarApp {
-    pub(crate) fn draw_search(&mut self, ctx: &egui::Context, now: Instant) {
-        if self.overlay != Some(Overlay::Search) {
+    /// Open the search palette (flushes the editor first; aborts on failure).
+    pub(crate) fn open_search(&mut self, ui: &mut Ui) {
+        let _ = ui;
+        if self.editor.is_some() && !self.flush_editor(false) {
+            self.toast("Save failed — search not opened", ToastKind::Error);
+            self.play(Sfx::Error);
             return;
         }
-        let screen = ctx.screen_rect();
-        let alpha = theme::anim_alpha(now, self.ui_opened_at, self.config.reduce_motion);
-        let pos = Pos2::new(centered_x(screen, OUTER_W), screen.top() + 66.0);
-        let mut search = std::mem::take(&mut self.search);
-        let mut cmd: Option<SearchCmd> = None;
+        if self.overlay == Some(OverlayKind::Search) {
+            return;
+        }
+        self.radial.close();
+        self.focus = None;
+        self.overlay = Some(OverlayKind::Search);
+        self.search.query = TextEdit::single();
+        self.search.filter_idx = 0;
+        self.search.selected = 0;
+        self.search.scroll = 0.0;
+        self.search.error = None;
+        self.search.sel_doc = None;
+        if self.return_pose.is_none() {
+            self.search.saved_pose = Some(self.camera.target);
+        } else {
+            self.search.saved_pose = None;
+        }
+        self.focus = Some(FOCUS_SEARCH_QUERY);
+        self.search.query.blink = 0.0;
+        self.run_search();
+        self.play(Sfx::Open);
+    }
 
-        let keys = ctx.input(|i| {
-            (
-                i.key_pressed(egui::Key::ArrowUp),
-                i.key_pressed(egui::Key::ArrowDown),
-                i.key_pressed(egui::Key::Enter),
-            )
-        });
+    /// Re-run the live search for the current query and filter.
+    pub(crate) fn run_search(&mut self) {
+        let key = format!("{}|{}", self.search.query.text, self.search.filter_idx);
+        if key == self.search.last_key && !self.search.results.is_empty() {
+            // Still re-run for empty queries where recency may change.
+        }
+        self.search.last_key = key;
+        match self
+            .universe
+            .search(self.search.query.text.trim(), self.search.filter())
+        {
+            Ok(hits) => {
+                self.search.results = hits;
+                self.search.error = None;
+            }
+            Err(e) => {
+                self.search.results.clear();
+                self.search.error = Some(format!("Search failed: {e}"));
+            }
+        }
+        self.search.selected = self
+            .search
+            .selected
+            .min(self.search.results.len().saturating_sub(1));
+        self.search.scroll = 0.0;
+    }
 
-        let _ = glass_window(
-            ctx,
-            "search",
-            pos,
-            OUTER_W,
-            alpha,
-            self.config.reduce_motion,
-            |ui| {
-                // --- Input row -------------------------------------------------
-                ui.horizontal(|ui| {
-                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-                    theme::draw_icon(ui.painter(), Icon::Search, icon_rect.center(), 9.5, GOLD);
-                    let edit = egui::TextEdit::singleline(&mut search.query)
-                        .hint_text("Search documents…")
-                        .font(FontId::proportional(17.0))
-                        .desired_width(ui.available_width() - 150.0)
-                        .margin(egui::Margin::symmetric(8, 7))
-                        .frame(false);
-                    let resp = ui.add(edit);
-                    if search.focus_requested {
-                        resp.request_focus();
-                        search.focus_requested = false;
-                    }
-                    if resp.changed() {
-                        search.dirty = true;
-                        search.selected = 0;
-                    }
-                    // Type filter.
-                    let before = search.filter;
-                    egui::ComboBox::from_id_salt("search-filter")
-                        .selected_text(match search.filter {
-                            Some(t) => t.label(),
-                            None => "Any type",
-                        })
-                        .width(112.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut search.filter, None, "Any type");
-                            for t in DocType::ALL {
-                                ui.selectable_value(&mut search.filter, Some(t), t.label());
-                            }
-                        });
-                    if search.filter != before {
-                        search.dirty = true;
-                        search.selected = 0;
-                    }
-                });
-                ui.add_space(4.0);
-                ui.separator();
-                ui.add_space(4.0);
+    fn ensure_search_pose(&mut self) {
+        if self.return_pose.is_none() {
+            self.return_pose = self.search.saved_pose.or(Some(self.camera.target));
+        }
+    }
 
-                // --- Query / results ------------------------------------------
-                if search.dirty {
-                    match self.universe.search(&search.query, search.filter) {
-                        Ok(hits) => search.results = hits,
-                        Err(e) => {
-                            log::warn!("search failed: {e}");
-                            search.results.clear();
-                        }
-                    }
-                    search.dirty = false;
-                    if search.results.is_empty() {
-                        search.selected = 0;
-                    } else {
-                        search.selected = search.selected.min(search.results.len() - 1);
-                    }
-                }
-                if !search.results.is_empty() {
-                    let len = search.results.len();
-                    if keys.0 {
-                        search.selected = if search.selected == 0 {
-                            len - 1
-                        } else {
-                            search.selected - 1
-                        };
-                    }
-                    if keys.1 {
-                        search.selected = (search.selected + 1) % len;
-                    }
-                }
-                if keys.2 && !search.results.is_empty() {
-                    if let Some(hit) = search.results.get(search.selected) {
-                        cmd = Some(SearchCmd::Select(hit.id));
-                    }
-                }
+    /// First stage: close search, fly to the hit, highlight it and its links.
+    fn highlight_search_hit(&mut self, hit: &SearchHit, ui: &mut Ui) {
+        let _ = ui;
+        self.ensure_search_pose();
+        self.selection = Some(hit.id);
+        self.search.sel_doc = Some(hit.id);
+        self.overlay = None;
+        self.focus = None;
+        self.ensure_layout();
+        if let Some(pos) = doc_pos(&self.layout, hit.id) {
+            let pose = Camera::pose_looking_at(pos, Vec2::new(360.0, 225.0), 1.25);
+            self.camera.fly_to(pose, 0.7, self.config.reduce_motion);
+        }
+        self.play(Sfx::Select);
+    }
 
-                if search.results.is_empty() {
-                    ui.add_space(18.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            egui::RichText::new(if search.query.trim().is_empty() {
-                                "No documents yet — open the radial menu to create one"
-                            } else {
-                                "No documents match your search"
-                            })
-                            .color(MUTED)
-                            .size(14.0),
-                        );
-                    });
-                    ui.add_space(18.0);
-                } else {
-                    let avail_w = ui.available_width();
-                    egui::ScrollArea::vertical()
-                        .id_salt("search-results")
-                        .max_height(8.0 * 64.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 3.0;
-                            for (idx, hit) in search.results.iter().enumerate() {
-                                let selected = idx == search.selected;
-                                let (rect, resp) = ui
-                                    .allocate_exact_size(Vec2::new(avail_w, 60.0), Sense::click());
-                                let hovered = resp.hovered();
-                                if hovered || selected {
-                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                let painter = ui.painter();
-                                if selected || hovered {
-                                    painter.rect_filled(
-                                        rect,
-                                        CornerRadius::same(8),
-                                        Color32::from_rgba_unmultiplied(
-                                            246,
-                                            193,
-                                            119,
-                                            if selected { 30 } else { 16 },
-                                        ),
-                                    );
-                                }
-                                if selected {
-                                    painter.rect_stroke(
-                                        rect,
-                                        CornerRadius::same(8),
-                                        Stroke::new(1.0_f32, theme::gold_alpha(0.55)),
-                                        StrokeKind::Inside,
-                                    );
-                                }
-                                let dot_color =
-                                    format::linear_to_color32(layout::doc_color(hit.doc_type));
-                                painter.circle_filled(
-                                    Pos2::new(rect.left() + 18.0, rect.top() + 19.0),
-                                    4.5,
-                                    dot_color,
-                                );
-                                painter.text(
-                                    Pos2::new(rect.left() + 34.0, rect.top() + 8.0),
-                                    Align2::LEFT_TOP,
-                                    &hit.title,
-                                    FontId::proportional(14.5),
-                                    if selected || hovered {
-                                        GOLD_BRIGHT
-                                    } else {
-                                        TEXT
-                                    },
-                                );
-                                painter.text(
-                                    Pos2::new(rect.right() - 12.0, rect.top() + 10.0),
-                                    Align2::RIGHT_TOP,
-                                    hit.doc_type.label(),
-                                    FontId::proportional(11.0),
-                                    MUTED,
-                                );
-                                let snippet = if hit.snippet.trim().is_empty() {
-                                    "No content yet"
-                                } else {
-                                    hit.snippet.trim()
-                                };
-                                let clip = Rect::from_min_max(
-                                    Pos2::new(rect.left() + 34.0, rect.top() + 27.0),
-                                    Pos2::new(rect.right() - 12.0, rect.bottom() - 4.0),
-                                );
-                                let p = painter.with_clip_rect(clip);
-                                let galley = p.layout(
-                                    snippet.to_owned(),
-                                    FontId::proportional(12.0),
-                                    MUTED,
-                                    (avail_w - 48.0).max(40.0),
-                                );
-                                p.galley(clip.min, galley, MUTED);
-                                if resp.clicked() {
-                                    search.selected = idx;
-                                }
-                                if resp.double_clicked() {
-                                    search.selected = idx;
-                                    cmd = Some(SearchCmd::OpenEditor(hit.id));
-                                }
-                            }
-                        });
-                    // Keep the selected row visible while navigating with arrows.
-                    if keys.0 || keys.1 {
-                        let row = search.selected as f32 * 63.0;
-                        let target = row - 2.0 * 63.0;
-                        ui.scroll_to_rect(
-                            Rect::from_min_size(
-                                Pos2::new(0.0, target.max(0.0)),
-                                Vec2::new(avail_w, 63.0 * 4.0),
-                            ),
-                            Some(egui::Align::Min),
-                        );
-                    }
-                }
+    /// Open the editor for a hit directly (Open button / second activation).
+    fn open_search_hit(&mut self, hit: &SearchHit, ui: &mut Ui) {
+        self.ensure_search_pose();
+        self.search.sel_doc = None;
+        self.overlay = None;
+        self.focus = None;
+        self.open_doc_flow(hit.id, ui);
+    }
 
-                // --- Footer ----------------------------------------------------
-                ui.add_space(4.0);
-                ui.separator();
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(
-                            "Enter — fly to star · Esc — close · double-click to edit",
-                        )
-                        .color(MUTED)
-                        .size(11.5),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let can_open = !search.results.is_empty();
-                        let btn = theme::ghost_button("Open");
-                        if ui.add_enabled(can_open, btn).clicked() {
-                            if let Some(hit) = search.results.get(search.selected) {
-                                cmd = Some(SearchCmd::OpenEditor(hit.id));
-                            }
-                        }
-                    });
-                });
-            },
+    /// Enter / click-row activation.
+    fn activate_search_selection(&mut self, ui: &mut Ui) {
+        let Some(hit) = self.search.results.get(self.search.selected).cloned() else {
+            return;
+        };
+        if self.search.sel_doc == Some(hit.id) || self.selection == Some(hit.id) {
+            // Second activation on the same document opens the editor.
+            self.open_search_hit(&hit, ui);
+        } else {
+            self.highlight_search_hit(&hit, ui);
+        }
+    }
+
+    pub(crate) fn draw_search(&mut self, ui: &mut Ui) {
+        let rect = SEARCH_RECT;
+        let mut close = false;
+        let mut open_clicked = false;
+        let mut activate = false;
+        let mut filter_delta: Option<i32> = None;
+
+        if ui.window_frame(rect, "search", "Search") {
+            close = true;
+        }
+
+        // Query + type filter row.
+        let row_y = rect.y + 38.0;
+        let filter_w = 106.0;
+        let query_rect = Rect::new(rect.x + 12.0, row_y, rect.w - 24.0 - filter_w - 6.0, 24.0);
+        let style = FieldStyle {
+            font: FontKind::Label,
+            size: 11,
+            text: C_TEXT,
+            placeholder: C_DIM,
+            line_h: 14.0,
+            pad: 5.0,
+        };
+        let out = text_field(
+            ui,
+            &mut self.search.query,
+            &mut self.focus,
+            FOCUS_SEARCH_QUERY,
+            query_rect,
+            "Search notes, tasks, events...",
+            &style,
+            true,
+        );
+        let query_changed = out.changed;
+        let filter_rect = Rect::new(query_rect.x + query_rect.w + 6.0, row_y, filter_w, 24.0);
+        if let Some(d) = ui.cycle_selector(filter_rect, self.search.filter_label(), true) {
+            filter_delta = Some(d);
+        }
+        if let Some(d) = filter_delta {
+            let n = DocType::ALL.len() as i32 + 1;
+            self.search.filter_idx = (((self.search.filter_idx as i32 + d) % n + n) % n) as usize;
+            self.search.selected = 0;
+            self.run_search();
+            self.play(Sfx::Click);
+        } else if query_changed {
+            self.search.selected = 0;
+            self.run_search();
+        }
+
+        // Keyboard navigation.
+        let enter = out.submitted
+            || ui.input.key_pressed(KeyCode::Enter)
+            || ui.input.key_pressed(KeyCode::KpEnter);
+        if !self.search.results.is_empty() {
+            if ui.input.key_pressed(KeyCode::Down) {
+                self.search.selected =
+                    (self.search.selected + 1).min(self.search.results.len() - 1);
+            }
+            if ui.input.key_pressed(KeyCode::Up) {
+                self.search.selected = self.search.selected.saturating_sub(1);
+            }
+        }
+        if enter {
+            activate = true;
+        }
+
+        // Results list.
+        let list = Rect::new(
+            rect.x + 10.0,
+            rect.y + 70.0,
+            rect.w - 20.0,
+            SEARCH_VISIBLE_ROWS as f32 * SEARCH_ROW_H,
+        );
+        ui.inset(list);
+        let content_h = self.search.results.len() as f32 * SEARCH_ROW_H;
+        // Keep the selected row in view before clamping scroll.
+        let view_h = SEARCH_VISIBLE_ROWS as f32 * SEARCH_ROW_H;
+        if self.search.results.is_empty() {
+            self.search.scroll = 0.0;
+        } else {
+            let sel_top = self.search.selected as f32 * SEARCH_ROW_H;
+            if sel_top < self.search.scroll {
+                self.search.scroll = sel_top;
+            }
+            if sel_top + SEARCH_ROW_H > self.search.scroll + view_h {
+                self.search.scroll = sel_top + SEARCH_ROW_H - view_h;
+            }
+        }
+        let offset = ui.scroll_region(list, content_h, view_h, &mut self.search.scroll);
+        if self.search.results.is_empty() {
+            let msg = if let Some(err) = &self.search.error {
+                err.clone()
+            } else if self.search.query.text.trim().is_empty() {
+                "No documents yet — create one from New Note.".to_string()
+            } else {
+                format!("No matches for \"{}\"", self.search.query.text.trim())
+            };
+            ui.text_center_in(
+                FontKind::Label,
+                10,
+                C_MUTED,
+                Rect::new(list.x, list.y + 40.0, list.w, 16.0),
+                &msg,
+            );
+        }
+        let mut row_click: Option<(usize, bool)> = None;
+        for (i, hit) in self.search.results.iter().enumerate() {
+            let ry = list.y + 1.0 + i as f32 * SEARCH_ROW_H - offset;
+            if ry < list.y + 0.5 || ry + SEARCH_ROW_H > list.y + list.h - 0.5 {
+                // Partially visible rows are skipped to keep text inside the panel.
+                continue;
+            }
+            let row = Rect::new(list.x + 1.0, ry.round(), list.w - 5.0, SEARCH_ROW_H - 1.0);
+            let selected = i == self.search.selected;
+            let hovered = row.contains(ui.input.mouse);
+            if selected {
+                draw_rectangle(row.x, row.y, row.w, row.h, C_PANEL_3);
+                draw_rectangle(row.x, row.y, 2.0, row.h, C_GOLD);
+            } else if hovered {
+                draw_rectangle(row.x, row.y, row.w, row.h, with_alpha(C_PANEL_3, 0.55));
+            }
+            if hovered {
+                ui.hover_hand = true;
+            }
+            let accent = crate::scene::doc_color(hit.doc_type);
+            ui.icon(
+                doc_icon(hit.doc_type),
+                row.x + 5.0,
+                row.y + 5.0,
+                16.0,
+                accent,
+            );
+            let type_w = 64.0;
+            let title_avail = row.w - 28.0 - type_w;
+            let title = ui.truncate(FontKind::LabelBold, 10, &hit.title, title_avail);
+            ui.text(
+                FontKind::LabelBold,
+                10,
+                if selected { C_GOLD_BRIGHT } else { C_TEXT },
+                row.x + 25.0,
+                row.y + 3.0,
+                &title,
+            );
+            let type_shown = ui.truncate(FontKind::Label, 8, hit.doc_type.label(), type_w);
+            ui.text_right(
+                FontKind::Label,
+                8,
+                with_alpha(accent, 0.9),
+                row.x + row.w - 4.0,
+                row.y + 4.0,
+                &type_shown,
+            );
+            if !hit.snippet.is_empty() {
+                let excerpt = ui.truncate(FontKind::Body, 11, &hit.snippet, row.w - 30.0);
+                ui.text(
+                    FontKind::Body,
+                    11,
+                    C_MUTED,
+                    row.x + 25.0,
+                    row.y + 13.0,
+                    &excerpt,
+                );
+            }
+            if hovered && ui.input.left_pressed && !ui.click_consumed {
+                ui.click_consumed = true;
+                ui.click_this_frame = true;
+                row_click = Some((i, selected));
+            }
+        }
+        ui.scrollbar(
+            Rect::new(list.x + list.w - 4.0, list.y + 1.0, 4.0, list.h - 2.0),
+            content_h,
+            view_h,
+            offset,
         );
 
-        self.search = search;
-        match cmd {
-            Some(SearchCmd::Select(id)) => {
-                // search_select already plays Sfx::Select.
-                self.search_select(id);
-            }
-            Some(SearchCmd::OpenEditor(id)) => {
-                // Flush the previous editor (if any) then open directly.
-                if self.flush_editor() {
-                    self.editor = None;
-                    self.open_doc = None;
-                    self.overlay = None;
-                    self.open_doc_by_id(ctx, id);
-                } else {
-                    self.push_toast(
-                        "Could not save the open document",
-                        crate::ui::ToastKind::Error,
-                    );
-                }
-            }
-            None => {}
+        // Footer: hint + Open button.
+        let hint_y = rect.y + rect.h - 26.0;
+        ui.text(
+            FontKind::Label,
+            8,
+            C_MUTED,
+            rect.x + 12.0,
+            hint_y + 6.0,
+            "Enter fly & select  ·  Open edits",
+        );
+        let open_rect = Rect::new(rect.x + rect.w - 74.0, hint_y, 62.0, 22.0);
+        if ui.button(
+            open_rect,
+            "Open",
+            Some("eye"),
+            BtnStyle::Gold,
+            !self.search.results.is_empty(),
+        ) {
+            open_clicked = true;
         }
-        let _ = GOLD;
+        let _ = (C_BORDER_DARK, C_INSET, C_LAVENDER, C_PINK, C_PURPLE_DIM);
+
+        // Apply actions after drawing.
+        if let Some((idx, was_selected)) = row_click {
+            if let Some(hit) = self.search.results.get(idx).cloned() {
+                self.search.selected = idx;
+                if was_selected && self.search.sel_doc == Some(hit.id) {
+                    self.open_search_hit(&hit, ui);
+                } else {
+                    self.highlight_search_hit(&hit, ui);
+                }
+                return;
+            }
+        }
+        if open_clicked {
+            if let Some(hit) = self.search.results.get(self.search.selected).cloned() {
+                self.open_search_hit(&hit, ui);
+            }
+            return;
+        }
+        if activate {
+            self.activate_search_selection(ui);
+            return;
+        }
+        if close {
+            self.overlay = None;
+            self.focus = None;
+            self.play(Sfx::Whoosh);
+        }
     }
+}
+
+/// Bottom chip shown when a star is highlighted: `Enter — open · Esc — back`.
+pub fn draw_selection_chip(ui: &Ui) {
+    let text = "Enter — open  ·  Esc — back";
+    let w = ui.text_width(FontKind::Label, 10, text) + 20.0;
+    let x = ((crate::gfx::W - w) * 0.5).round();
+    let y = crate::gfx::H - 52.0;
+    draw_rectangle(x, y, w, 20.0, with_alpha(C_BORDER_DARK, 0.92));
+    draw_rectangle(x + 1.0, y + 1.0, w - 2.0, 18.0, with_alpha(C_INSET, 0.95));
+    draw_rectangle(x, y, w, 1.0, C_GOLD);
+    draw_rectangle(x, y + 19.0, w, 1.0, C_PINK);
+    ui.text_center_in(
+        FontKind::Label,
+        10,
+        C_GOLD_BRIGHT,
+        Rect::new(x, y, w, 20.0),
+        text,
+    );
 }

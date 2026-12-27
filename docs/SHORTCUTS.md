@@ -1,75 +1,92 @@
-# QUAZAR — Keyboard & Mouse Shortcuts
+# QUAZAR Pixel Edition — Controls
 
-QUAZAR has no permanent sidebars or dashboards. Everything is reached through the black hole, the stars and the floating windows that appear on demand.
+QUAZAR has no permanent sidebars or dashboards. The pixel black hole at the centre is the control centre; everything else appears on demand. The same reference is available in-app with `F1`.
 
 ## Exploring space
 
 | Input | Action |
 |---|---|
-| Left-drag on empty space | Orbit camera around the current focus |
-| Mouse wheel | Zoom in / out (logarithmic, 1.5 – 4000 units) |
-| Middle-drag or Shift + left-drag | Pan the focus in the camera plane |
-| `W` `A` `S` `D` | Move the focus horizontally relative to the camera |
-| `Q` / `E` | Move the focus down / up |
-| `Shift` (hold) | Move 3× faster |
-| `Space` | Brake camera momentum |
-| `Home` | Fly back to the home view of the black hole |
-| Left-click a star | Fly to the star and open its document |
-| Hover a star | Show title, type and preview |
-| Left-click the black hole | Open the radial menu |
-| `Esc` | Close the topmost overlay/window, or cancel search/menu; from the free scene, close an open document |
-| `F11` | Toggle fullscreen / windowed mode |
+| Click the singularity (black hole) | Open the 8-button radial menu around it |
+| `W` `A` `S` `D` or arrow keys | Move the camera (hold `Shift` to go faster) |
+| Drag on empty space | Pan the camera; a click without drag selects instead |
+| Mouse wheel | Zoom in / out in quantized pixel steps, anchored at the cursor |
+| `Home` | Fly back to the black-hole home view |
+| Hover a star, planet or comet | Pixel tooltip with title, type and preview |
+| Click a star / planet / comet | Fly to it and open its editor |
+| Click outside a menu / `Esc` | Close the menu or topmost layer |
 
 ## Radial menu (around the black hole)
 
-Inner ring — create: `New Note`, `New Journal`, `New Plan`, `New Task`, `New Event`.
+8 octagonal buttons, clockwise from the top:
 
-Outer ring — open: `Calendar`, `Search`, `Missions`, `Projects`, `Universes`, `Settings`.
+| Button | Action |
+|---|---|
+| **New Note** | Open the creation submenu: Note, Journal, Plan, Task, Event, Diary, Knowledge, List |
+| **Calendar** | Month grid, upcoming events and Temporal Space (reveals it on first open) |
+| **Tasks** | Open tasks grouped Overdue / Today / Upcoming / No date; quick add and complete |
+| **Search** | Full-text search palette (`Ctrl+F` or `/` when idle) |
+| **Universes** | Switch, create, create demo universe, backup current |
+| **Missions** | Mission list with progress and New Mission |
+| **Projects** | Planetary systems: project planets, progress, New Project |
+| **Settings** | General, Audio, Security, Data, Constellations, About |
 
-Click outside the menu or press `Esc` to close it.
+`Esc` closes the New Note submenu first, then the radial menu. Clicking outside the menu closes it.
 
-## Document editor
+## Editor (floating pixel window)
 
 | Input | Action |
 |---|---|
-| Typing in the body | Edit Markdown source; autosaves ~0.5 s after the last change |
-| `Ctrl+E` | Toggle between Markdown source and rendered preview |
+| Typing in title / body | Autosaves 0.5 s after the last change |
+| `Ctrl+E` or Source/Preview button | Toggle Markdown source ↔ rendered preview |
 | `Ctrl+S` | Save immediately |
-| `Esc` or the close button | Close the document, save pending changes and fly the camera back |
-| Click a `[[Wikilink]]` in preview | Open the linked document (or create it if it does not exist) |
-| Click a checkbox in preview | Toggle the task item in Markdown |
+| Click a checkbox in preview | Toggle that task item in the Markdown source |
+| Click a `[[Wikilink]]` in preview | Open the linked document, or create it |
+| Add subtask button | Append `- [ ] ` to a task body |
+| `Esc` or window close × | Flush changes, close and fly the camera back |
+| Details tab | Type, tags, project, constellation, attachments, backlinks and type-specific fields |
+
+If saving fails, the window stays open with the draft intact and closing is blocked until the save succeeds.
 
 ## Search
 
 | Input | Action |
 |---|---|
-| Click `Search` in the radial menu (or `Ctrl+F` / `/` when not typing) | Open the search palette |
-| Type | Full-text search across the current universe |
-| `↑` / `↓` | Move through results |
-| `Enter` | Fly the camera to the selected star and highlight it |
-| `Enter` again or click `Open` | Open the selected document |
-| `Esc` | Close search |
+| `Ctrl+F` or `/` (when not typing) | Open the search palette |
+| Type | Live FTS results; empty query lists recent documents |
+| `↑` / `↓` or mouse wheel | Move through results |
+| `Enter` or click a row | Fly the camera to the star, highlight it and its links |
+| `Enter` again or `Open` | Open the editor for the selection |
+| `Esc` | Close the palette without flying |
 
-## Calendar & Temporal Space
+## Calendar & Day
 
 | Input | Action |
 |---|---|
-| Click `Calendar` in the radial menu | Open calendar; Temporal Space becomes visible for the first time |
-| Arrows / month buttons | Navigate months; the temporal window follows the anchor date |
-| `Today` | Reset temporal anchor to today |
-| Click a date | Fly to that date's star (when Temporal Space is visible) and open the Day window |
+| Arrow / month buttons | Navigate months; `Today` returns to the current month |
+| Click a date | Re-anchor Temporal Space if needed, open the Day window and fly to the date star |
+| `←` / `→` in Day | Previous / next day when no text field is focused |
+| `+ Event` in Day | Create an event for that date (09:00–10:00) and open it |
+| Add task for this day | Create a task scheduled for that date |
+| Journal / Plan text boxes | Lazy daily documents, saved automatically; `Journal` / `Plan` buttons open the full editor |
 
 ## Lock & security
 
 | Input | Action |
 |---|---|
-| `Ctrl+L` | Lock the interface if a password is set |
-| Any input | Resets the idle-lock timer |
-| `Enter` on lock screen | Submit password |
+| `Ctrl+L` | Lock the interface if a password is set (otherwise opens Settings → Security) |
+| Idle timeout | Settings → Security: Off / 5 / 15 / 30 / 60 minutes |
+| `Enter` / `Tab` | Submit password / move focus between password, Unlock and Quit |
+| `Esc` | Ignored while locked (no bypass) |
 
-## Diagnostics
+The password locks the interface only; vault files remain plain Markdown on disk.
+
+## Windows, diagnostics & shell
 
 | Input | Action |
 |---|---|
-| `F3` | Toggle diagnostics overlay (FPS, frame time, render scale, GPU backend, object counts) |
-| `F1` | Toggle a compact shortcut help overlay |
+| `F1` | Help — controls reference |
+| `F3` | Diagnostics overlay (FPS, frame time, logical scale, docs, audio, camera) |
+| `F11` | Toggle fullscreen / windowed |
+| `Esc` | Close the topmost layer, or clear the search selection and fly back |
+| Window close / window-manager close shortcut (`Mod+Q`) | Save state and exit cleanly; the single-instance lock is released |
+| `--fullscreen` / `--windowed` | Start fullscreen or in the default 1440×900 window |

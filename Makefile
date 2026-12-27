@@ -24,7 +24,7 @@ install: build
 	install -Dm644 assets/icons/quazar-512.png $(ICON_DIR)/512x512/apps/quazar.png
 	install -Dm644 assets/icons/quazar-256.png $(ICON_DIR)/256x256/apps/quazar.png
 	install -Dm644 assets/icons/quazar-128.png $(ICON_DIR)/128x128/apps/quazar.png
-	install -Dm644 assets/icons/quazar.svg $(ICON_DIR)/scalable/apps/quazar.svg
+	rm -f $(ICON_DIR)/scalable/apps/quazar.svg
 	install -Dm644 quazar.desktop $(APPS_DIR)/quazar.desktop
 	-@update-desktop-database $(APPS_DIR) >/dev/null 2>&1 || true
 	-@gtk-update-icon-cache -q -t -f $(ICON_DIR) >/dev/null 2>&1 || true
