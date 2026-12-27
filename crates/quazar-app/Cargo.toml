@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 macroquad = { version = "=0.4.16", default-features = false, features = ["audio"] }
+fontdue = "0.9"
 quazar-core = { path = "../quazar-core" }
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }

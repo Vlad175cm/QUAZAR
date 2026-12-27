@@ -14,7 +14,7 @@ Fonts in `assets/fonts/` are third-party SIL Open Font License 1.1 files (see [F
 | `assets/sprites/` | 13 PNG sprites (hero black hole, planets, comet, asteroids, nebulae, sparkle, logo, cursor) | 88 KB |
 | `assets/icons/` | 43 UI glyph icons (16×16 PNG) + 3 application icons (`quazar-512/256/128.png`) | 200 KB |
 | `assets/audio/` | 2 seamless stereo music loops + 13 mono SFX (WAV, 44.1 kHz, 16-bit PCM) | 14.9 MB |
-| `assets/fonts/` | Press Start 2P, Silkscreen (Regular/Bold), Pixelify Sans + OFL texts (pre-existing, untouched) | 284 KB |
+| `assets/fonts/` | JetBrainsMono Nerd Font Mono (Regular/Bold) + OFL text (used by the 1-bit pixel text renderer) | 5.0 MB |
 
 74 generated asset files, 14,854,859 bytes total, all verified by
 `python3 scripts/verify_pixel_assets.py` (**606 checks, 0 failures**).
@@ -218,18 +218,20 @@ are DC-free, peak-normalised to the values above (all ≤ 0.85, no clipping), an
 
 ## Fonts
 
-`assets/fonts/` is provided separately and **not modified** by these scripts. All three families
-are licensed under the **SIL Open Font License, Version 1.1**; the full licence texts ship next to
-the fonts.
+`assets/fonts/` holds **JetBrainsMono Nerd Font Mono** (the patched Nerd Fonts build of JetBrains
+Mono, from the Arch package `ttf-jetbrains-mono-nerd`) and is **not modified** by the asset
+generators. It is licensed under the **SIL Open Font License, Version 1.1**; the full licence text
+ships next to the fonts as `JetBrainsMonoNerdFont-OFL.txt`.
 
 | File | Family / source | Licence file |
 |---|---|---|
-| `PressStart2P-Regular.ttf` | Press Start 2P — Copyright 2012 The Press Start 2P Project Authors (CodeMan38 / cody@zone38.net); Google Fonts | `PressStart2P-OFL.txt` |
-| `Silkscreen-Regular.ttf`, `Silkscreen-Bold.ttf` | Silkscreen — Copyright 2001 The Silkscreen Project Authors (Jason Kottke); Google Fonts | `Silkscreen-OFL.txt` |
-| `PixelifySans.ttf` | Pixelify Sans — Copyright 2021 The Pixelify Sans Project Authors (https://github.com/eifetx/Pixelify-Sans); Google Fonts | `PixelifySans-OFL.txt` |
+| `JetBrainsMonoNerdFontMono-Regular.ttf`, `JetBrainsMonoNerdFontMono-Bold.ttf` | JetBrainsMono Nerd Font Mono — JetBrains Mono (© 2020 The JetBrains Mono Project Authors) patched by Nerd Fonts; system package `ttf-jetbrains-mono-nerd` | `JetBrainsMonoNerdFont-OFL.txt` |
 
-Intended roles (per the pixel redesign): Press Start 2P for headings/buttons, Silkscreen for
-labels/captions, Pixelify Sans for body text.
+The app uses **only** these two weights for every UI role (headings → Bold, labels/body → Regular,
+emphasis → Bold). Text is rasterized by `fontdue` into 1-bit glyphs (coverage thresholded to
+strictly on/off pixels) packed into nearest-filtered atlases, giving crisp logical-pixel text on
+the 720×450 canvas. Press Start 2P, Silkscreen and Pixelify Sans were used in 0.2.0 and were
+replaced by this single family in 0.3.0.
 
 ---
 

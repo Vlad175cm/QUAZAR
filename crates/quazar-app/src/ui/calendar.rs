@@ -315,10 +315,16 @@ impl QuazarApp {
     /// Close the Day window, flushing Journal/Plan buffers first.
     pub(crate) fn close_day_flow(&mut self, ui: &mut Ui) {
         let _ = ui;
+        let _ = self.close_day();
+    }
+
+    /// Ui-free Day close used by overlay routing and tests. Returns false when
+    /// the Journal/Plan flush failed (Day stays open with the typed text).
+    pub(crate) fn close_day(&mut self) -> bool {
         if !self.flush_day(false) {
             self.toast("Save failed — Day stays open", ToastKind::Error);
             self.play(Sfx::Error);
-            return;
+            return false;
         }
         self.day = None;
         if self.overlay == Some(OverlayKind::Day) {
@@ -326,6 +332,7 @@ impl QuazarApp {
         }
         self.focus = None;
         self.play(Sfx::Whoosh);
+        true
     }
 
     /// Flush Day, open (or create) the daily Journal/Plan doc in the editor.
@@ -341,6 +348,15 @@ impl QuazarApp {
         let Some(date) = self.day.as_ref().map(|d| d.date) else {
             return;
         };
+        let doc_type = match kind {
+            DailyKind::Journal => DocType::Journal,
+            DailyKind::Plan => DocType::Plan,
+        };
+        let existed = self
+            .universe
+            .docs
+            .iter()
+            .any(|d| d.daily_date == Some(date) && d.doc_type == doc_type);
         let id = match self.universe.ensure_daily_doc(date, kind) {
             Ok(id) => id,
             Err(e) => {
@@ -353,7 +369,11 @@ impl QuazarApp {
         };
         self.day = None;
         self.touch_layout();
-        self.open_doc_flow(id, ui);
+        if existed {
+            self.open_doc_flow(id, ui);
+        } else {
+            self.open_new_doc_flow(id, ui);
+        }
     }
 
     /// Flush Day, create an event 09:00–10:00 for the current day and open it.
@@ -405,7 +425,7 @@ impl QuazarApp {
         self.touch_layout();
         self.play(Sfx::Create);
         self.day = None;
-        self.open_doc_flow(id, ui);
+        self.open_new_doc_flow(id, ui);
     }
 
     /// Open any document from the Day window (flushing Day first).

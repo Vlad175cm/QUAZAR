@@ -130,6 +130,8 @@ pub struct QuazarApp {
     pub(crate) last_saved_ui: UiState,
     pub(crate) reminder_timer: f32,
     pub(crate) show_diag: bool,
+    /// HUD visibility toggled at runtime with Alt+H (not persisted).
+    pub(crate) hud_visible: bool,
     pub(crate) prev_hover_hand: bool,
     pub(crate) scenario_pending: Option<Scenario>,
     pub(crate) screenshot: Option<PathBuf>,
@@ -282,6 +284,7 @@ impl QuazarApp {
             last_saved_ui: UiState::default(),
             reminder_timer: 0.0,
             show_diag,
+            hud_visible: true,
             prev_hover_hand: false,
             scenario_pending: cli.scenario,
             screenshot: cli.screenshot.clone(),
@@ -473,8 +476,14 @@ impl QuazarApp {
         if input.key_pressed(KeyCode::F3) {
             self.show_diag = !self.show_diag;
         }
-        if input.key_pressed(KeyCode::F1) {
-            self.toggle_help();
+        // F1 and Ctrl+H are aliases for the Hotkeys/Help overlay; Alt+H
+        // toggles the HUD. Text fields ignore chars while Ctrl/Alt is held,
+        // so these chords never type 'h'.
+        if input.wants_help_toggle() {
+            self.toggle_help(ui);
+        }
+        if input.wants_hud_toggle() {
+            self.hud_visible = !self.hud_visible;
         }
 
         // Esc / Ctrl+S / Ctrl+E / Ctrl+F / Ctrl+L / Enter-on-selection.
@@ -566,7 +575,7 @@ impl QuazarApp {
         // --- HUD ------------------------------------------------------------
         let now_local = Local::now();
         let show_hints = self.overlay.is_none() && self.editor.is_none() && !self.radial.open;
-        if decor {
+        if decor && self.hud_visible {
             draw_hud(ui, now_local, show_hints);
         }
 
@@ -630,6 +639,10 @@ impl QuazarApp {
         self.pulse_until.retain(|_, until| *until > self.now);
 
         // --- Housekeeping -----------------------------------------------------
+        // Title blur handling: once the title field is not focused (blur to
+        // another field/button/tab, overlay opened, ...), an empty or
+        // whitespace title becomes the doc type's default and is trimmed.
+        self.normalize_unfocused_title();
         self.autosave(ui);
         self.poll_reminders(ui.dt);
         self.ui_save_timer += ui.dt;
@@ -958,6 +971,7 @@ impl QuazarApp {
         }
         self.pending_exit = true;
         if self.editor.is_some() {
+            self.normalize_editor_title();
             self.flush_editor(false);
         }
         if self.day.is_some() {
@@ -1141,6 +1155,10 @@ impl QuazarApp {
                 self.settings_win.tab = crate::ui::settings::SettingsTab::Security;
                 self.open_overlay(OverlayKind::Settings, ui);
             }
+            Scenario::SettingsAbout => {
+                self.settings_win.tab = crate::ui::settings::SettingsTab::About;
+                self.open_overlay(OverlayKind::Settings, ui);
+            }
             Scenario::Help => self.open_overlay(OverlayKind::Help, ui),
             Scenario::Editor | Scenario::EditorPreview | Scenario::EditorTask => {
                 let target = match sc {
@@ -1204,6 +1222,73 @@ impl QuazarApp {
         }
         self.save_ui_state();
     }
+}
+
+/// Headless test application backed by an isolated temporary vault.
+/// No window, GPU or audio device is touched.
+#[cfg(test)]
+pub(crate) fn test_app() -> (QuazarApp, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let paths = Paths::from_root(dir.path());
+    let _ = paths.ensure_dirs();
+    let config = AppConfig::default_for(&paths);
+    let universe = create_universe(&config.vault_root, "Test Universe", "gargantua")
+        .expect("create test universe");
+    let today = Local::now().date_naive();
+    let app = QuazarApp {
+        paths,
+        config,
+        universe,
+        ui_state: UiState::default(),
+        cli: Cli::default(),
+        camera: Camera::new(),
+        return_pose: None,
+        selection: None,
+        focus: None,
+        overlay: None,
+        editor: None,
+        radial: RadialState::default(),
+        search: SearchState::default(),
+        calendar: crate::ui::calendar::CalendarState::new(today),
+        day: None,
+        tasks_win: TasksState::default(),
+        missions_win: MissionsState::default(),
+        projects_win: ProjectsState::default(),
+        universes_win: UniversesState::default(),
+        settings_win: SettingsState::default(),
+        settings_const_scroll: 0.0,
+        help_win: HelpState::default(),
+        lock: LockState::new(false),
+        audio: AudioState::disabled(1.0, 1.0, 1.0, true),
+        effects: Vec::new(),
+        pulse_until: HashMap::new(),
+        toasts: Vec::new(),
+        bg_stars: bg_stars(),
+        bg_asteroids: bg_asteroids(),
+        layout: WorldLayout::default(),
+        layout_dirty: true,
+        edges: Vec::new(),
+        temporal_anchor: today,
+        scene_press: None,
+        idle_secs: 0.0,
+        now: 0.0,
+        time: 0.0,
+        frame_count: 0,
+        fps_smooth: 60.0,
+        ui_save_timer: 0.0,
+        last_saved_ui: UiState::default(),
+        reminder_timer: 0.0,
+        show_diag: false,
+        hud_visible: true,
+        prev_hover_hand: false,
+        scenario_pending: None,
+        screenshot: None,
+        screenshot_at: 0.0,
+        elapsed: 0.0,
+        fullscreen: false,
+        pending_exit: false,
+    };
+    (app, dir)
 }
 
 /// Create a universe directory and return the opened universe.

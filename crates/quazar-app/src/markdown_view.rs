@@ -329,6 +329,63 @@ fn parse_blocks(events: &[Event], i: &mut usize, stop: Option<End>) -> Vec<Block
         }
         match &events[*i] {
             Event::Start(tag) => {
+                // Tight list items have no Paragraph wrapper, so inline tags
+                // (links, emphasis, images, ...) appear directly at block
+                // level. Parse them into the pending loose paragraph instead
+                // of splitting the item text and dropping the inline node.
+                match tag {
+                    Tag::Emphasis
+                    | Tag::Strong
+                    | Tag::Strikethrough
+                    | Tag::Link { .. }
+                    | Tag::Image { .. } => {
+                        match tag {
+                            Tag::Emphasis => {
+                                *i += 1;
+                                let c = parse_inlines(events, i, End::Emphasis);
+                                loose.push(Inline::Emphasis(c));
+                            }
+                            Tag::Strong => {
+                                *i += 1;
+                                let c = parse_inlines(events, i, End::Strong);
+                                loose.push(Inline::Strong(c));
+                            }
+                            Tag::Strikethrough => {
+                                *i += 1;
+                                let c = parse_inlines(events, i, End::Strikethrough);
+                                loose.push(Inline::Strike(c));
+                            }
+                            Tag::Link { dest_url, .. } => {
+                                let dest = dest_url.to_string();
+                                *i += 1;
+                                let children = parse_inlines(events, i, End::Link);
+                                loose.push(Inline::Link { dest, children });
+                            }
+                            Tag::Image { dest_url, .. } => {
+                                let dest = dest_url.to_string();
+                                *i += 1;
+                                let mut alt = String::new();
+                                while *i < events.len() {
+                                    match &events[*i] {
+                                        Event::End(TagEnd::Image) => {
+                                            *i += 1;
+                                            break;
+                                        }
+                                        Event::Text(t) | Event::Code(t) => {
+                                            alt.push_str(t);
+                                            *i += 1;
+                                        }
+                                        _ => *i += 1,
+                                    }
+                                }
+                                loose.push(Inline::Image { dest, alt });
+                            }
+                            _ => unreachable!(),
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
                 flush_loose(&mut blocks, &mut loose);
                 match tag {
                     Tag::Paragraph => {
@@ -764,6 +821,42 @@ mod tests {
         // Task indices agree with the checklist toggling helper.
         assert_eq!(count_task_items(&blocks), 2);
         assert_eq!(count_task_items(&blocks), checklist_item_count(md));
+    }
+
+    #[test]
+    fn tight_list_items_keep_inline_links_and_emphasis() {
+        let blocks = parse_document("- Used by [[QUAZAR]] and **VLSWM**\n- Method: `x`");
+        let Block::List { items, .. } = &blocks[0] else {
+            panic!("expected list, got {blocks:?}");
+        };
+        assert_eq!(items.len(), 2);
+        // One paragraph per tight item, with the link/strong preserved
+        // inline instead of split into extra paragraphs.
+        let Block::Paragraph(inl) = &items[0].blocks[0] else {
+            panic!("expected paragraph, got {:?}", items[0].blocks);
+        };
+        assert_eq!(
+            items[0].blocks.len(),
+            1,
+            "item must not split into paragraphs"
+        );
+        assert!(
+            inl.iter()
+                .any(|i| matches!(i, Inline::Link { dest, .. } if dest.contains("QUAZAR"))),
+            "wikilink kept: {inl:?}"
+        );
+        assert!(
+            inl.iter().any(
+                |i| matches!(i, Inline::Strong(children) if inline_plain_text(children) == "VLSWM")
+            ),
+            "strong kept: {inl:?}"
+        );
+        let Block::Paragraph(inl2) = &items[1].blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert!(inl2
+            .iter()
+            .any(|i| matches!(i, Inline::Code(c) if c == "x")));
     }
 
     #[test]

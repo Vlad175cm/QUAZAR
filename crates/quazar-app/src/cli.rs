@@ -21,6 +21,7 @@ pub enum Scenario {
     Universes,
     Settings,
     SettingsSecurity,
+    SettingsAbout,
     Editor,
     EditorPreview,
     EditorTask,
@@ -41,6 +42,7 @@ impl Scenario {
             "universes" => Scenario::Universes,
             "settings" => Scenario::Settings,
             "settings_security" => Scenario::SettingsSecurity,
+            "settings_about" => Scenario::SettingsAbout,
             "editor" => Scenario::Editor,
             "editor_preview" => Scenario::EditorPreview,
             "editor_task" => Scenario::EditorTask,
@@ -61,6 +63,7 @@ impl Scenario {
         "universes",
         "settings",
         "settings_security",
+        "settings_about",
         "editor",
         "editor_preview",
         "editor_task",
@@ -179,7 +182,9 @@ CONTROLS:\n\
     Drag on space           Pan the camera\n\
     Mouse wheel             Zoom in / out (quantized steps)\n\
     Home                    Fly back to the black hole\n\
-    F1 / F3 / F11           Help / diagnostics / fullscreen\n\
+    F1 / Ctrl+H             Toggle the Hotkeys / Help panel\n\
+    Alt+H                   Hide / show the HUD\n\
+    F3 / F11                Diagnostics overlay / fullscreen\n\
     Ctrl+F or /              Search     Ctrl+L  Lock (with password)\n\
     Ctrl+E                  Toggle source / preview in the editor\n\
     Ctrl+S                  Save now   Esc     Close the topmost window\n",

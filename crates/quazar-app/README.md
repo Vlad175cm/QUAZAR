@@ -28,7 +28,7 @@ cargo build --release -p quazar --offline
 # checks
 cargo fmt -p quazar -- --check
 cargo clippy -p quazar --all-targets --offline -- -D warnings
-cargo test -p quazar --offline             # 80 unit tests
+cargo test -p quazar --offline             # 105 unit tests
 cargo test -p quazar-core --offline        # core suite
 
 # install (repo root Makefile): binary + hicolor icons + quazar.desktop
@@ -62,9 +62,11 @@ crates/quazar-app/src/
   cli.rs             Cli / Scenario parsing (pure, unit-tested) + help text
   app.rs             QuazarApp: state, frame(), input routing, camera gestures, global keys,
                      scenarios, autosave, reminders, toasts, diagnostics, exit
-  gfx.rs             palette, embedded fonts, text layout, pixel primitives, ornate panels,
-                     buttons, checkboxes, cycle selectors, sliders, text fields, scrollbars
+  gfx.rs             palette, 1-bit pixel font renderer (fontdue atlases + glyph quads),
+                     text layout, pixel primitives, ornate panels, buttons, checkboxes,
+                     cycle selectors, sliders, text fields (with selection), scrollbars
   input.rs           ViewportMap (window↔logical), InputFrame snapshot, TextEdit model
+                     (selection anchor, select-all, shift navigation)
   camera.rs          2D camera: centre + quantized zoom, pan, smooth flights, parallax
   world.rs           deterministic 2D layout (stars, project planets + member orbits,
                      constellations, comets, date stars, Temporal axis), hit testing
@@ -78,6 +80,7 @@ crates/quazar-app/src/
   markdown_view.rs   Markdown → pixel blocks/inlines AST (pulldown-cmark) for the preview
   ui/mod.rs          module list
   ui/hud.rs          logo, QUAZAR, subtitle, clock/date, bottom hint bar, planet emblem
+                     (Alt+H hides/shows the whole HUD; not persisted)
   ui/radial.rs       radial menu around the black hole (8 octagonal buttons) + "Create new"
                      submenu (Note, Journal, Plan, Task, Event, Diary, Knowledge, List)
   ui/editor.rs       document editor window: Write / Details tabs, source/preview, metadata,
@@ -146,29 +149,48 @@ The app uses `prevent_quit()` so the window-manager close request is handled by
 `C_PEACH`, `C_ORANGE`, `C_LAVENDER`, `C_RED`, `C_GREEN`, `C_CYAN`, `C_BLUE`,
 `C_VIOLET`, … (deep indigo panels, violet/pink double frames, warm gold accents).
 
-| Role | Font | Typical use |
+All UI text uses **JetBrainsMono Nerd Font Mono** (Regular + Bold, SIL Open
+Font License 1.1, embedded). Macroquad's own anti-aliased text path
+(`load_ttf_font_from_bytes` / `draw_text_ex` / `measure_text`) is no longer
+used; text is rendered by a **1-bit pixel glyph renderer** built on `fontdue`:
+
+| Role | Face | Typical use |
 | --- | --- | --- |
-| `FontKind::Heading` | Press Start 2P | logo, HUD clock, lock title, Markdown H1 |
-| `FontKind::Label` | Silkscreen Regular | body labels, fields, captions, key hints |
-| `FontKind::LabelBold` | Silkscreen Bold | buttons, window titles, emphasis labels |
-| `FontKind::Body` | Pixelify Sans | editor source, Markdown preview, snippets, lists |
+| `FontKind::Heading` | Bold | logo, HUD clock, lock title, Markdown H1 |
+| `FontKind::Label` | Regular | body labels, fields, captions, key hints |
+| `FontKind::LabelBold` | Bold | buttons, window titles, emphasis labels |
+| `FontKind::Body` | Regular | editor source, Markdown preview, snippets, lists |
 
-All four fonts are embedded. `Ui::text` / `Ui::text_width` measure with
-`measure_text` and draw with `draw_text_ex` in logical pixels. Two practical
-rules are built in:
+How the renderer works (`gfx.rs`):
 
-* **Body space compensation** — Pixelify Sans has a 0.2 em space that makes
-  running text look glued together. For `FontKind::Body`, `Ui::text` and
-  `Ui::text_width` enforce a minimum space advance of **0.30 em** (drawing
-  word-by-word), and all wrapping, truncation, caret and hit maths go through
-  `text_width`, so layout and rendering stay consistent. `Markdown preview`
-  uses the same measured space per run style (so Press Start 2P headings keep
-  their 1 em spaces).
+* **Atlases at startup** — `Fonts::load()` rasterizes the glyph set with
+  fontdue at every integer size `7..=20` for both faces, thresholds each
+  glyph's coverage at **0.50** into strictly on/off pixels, and packs the
+  bitmaps into a `Texture2D` per (face, size) pair (nearest filter, 1 px
+  transparent gutter). The glyph set covers printable ASCII, Latin-1, the UI
+  symbols (`— – · • × … ← → ↑ ↓ ✓ ▸ ◂ ° ’ “ ” ≈ − ∂ π □`, ...), Greek and basic
+  Cyrillic; unknown characters fall back to `?`.
+* **Integer advances** — glyphs advance by `round(metrics.advance_width)`
+  pixels (JetBrains Mono is 0.6 em monospaced). `Ui::text` draws one
+  pixel-aligned, color-tinted textured quad per glyph, and `Ui::text_width`
+  sums the exact same integer advances, so wrapping, truncation, centering,
+  caret placement and click hit-testing agree with what is on screen.
+* **Baseline / top-left semantics** — callers still pass the top-left `(x, y)`
+  of a nominal `size`-tall text box. The baseline is positioned so the
+  cap-height box (`M`) is vertically centred inside it, using fontdue's
+  `ymin`/`height` metrics per glyph.
+* **Size remap for thin stems** — JetBrains Mono regular at 10 px puts the
+  middle stem of `m` at ~0.37 coverage, which thresholds to a blob or to an
+  `n`; 8 px has the same problem. `raster_size()` maps 8 → 9 and 10 → 11 for
+  both faces (used for atlases and measurement), which keeps `m`/`w` clean
+  with 1-bit pixels while still fitting the nominal requested height box.
 * **Button label fitting** — `Ui::fit_label(kind, size, min_size, label,
   max_w)` shrinks the font step by step down to `min_size` and only falls back
   to `..` truncation if the label still does not fit. `Ui::button` uses it
-  (min 7 px, Silkscreen), so button labels such as `New Project`,
-  `New Mission` or `Open journal` never show `..`.
+  (min 7 px), so button labels such as `New Project`, `New Mission` or
+  `Open journal` never show `..`. The radial `oct_button` fits each label
+  line (10 px bold, min 8) and centres the 1–2 line block between the icon and
+  the bottom border, so `New / Note` stays fully inside the octagon.
 
 ### Widgets (`Ui` methods unless noted)
 
@@ -182,7 +204,7 @@ rules are built in:
 | `checkbox(rect, checked, label)` / `checkbox_visual` | 13×13 pixel checkbox + optional label |
 | `cycle_selector(rect, value, enabled)` | `‹ value ›` selector; returns `Some(-1/+1)` when the left/right zone is pressed |
 | `slider(rect, &mut value)` | `− / +` buttons plus clickable track |
-| `text_field(ui, edit, focus, id, rect, placeholder, style, enabled)` | single-line (horizontal scroll) and multiline (word wrap, vertical scroll, wheel, tiny scrollbar) editing; masked mode for passwords; caret blinking; returns `FieldOut { changed, submitted, focused }` |
+| `text_field(ui, edit, focus, id, rect, placeholder, style, enabled)` | single-line (horizontal scroll) and multiline (word wrap, vertical scroll, wheel, tiny scrollbar) editing; masked mode for passwords; caret blinking; selection block highlight (behind text or bullets); returns `FieldOut { changed, submitted, focused }` |
 | `scroll_region(area, content_h, view_h, &mut offset)` / `scrollbar(...)` | mouse-wheel scrolling clamped to content with a pixel scrollbar |
 | `badge`, `inset`, `divider` | pill badges/tags, dark inset boxes, 1 px dividers |
 | `icon`, `icon_center`, `sprite_center`, `sprite_size` | draw embedded 16×16 icons / pixel sprites at logical sizes |
@@ -196,12 +218,52 @@ widget reacts to a press), `click_this_frame` (click SFX), `hover_hand`
 
 ### Text model (`input.rs::TextEdit`)
 
-`TextEdit` stores UTF-8 text, a byte caret on char boundaries, blink timer,
-scroll offset, `multiline` and `mask` flags. It handles insert / backspace /
-delete / arrows / home / end / up-down (column-preserving) / Enter (newline in
-multiline, submit in single-line), skips control characters, and ignores typed
-characters while `Ctrl`/`Alt` is held so shortcuts do not leak into text.
+`TextEdit` stores UTF-8 text, a byte caret on char boundaries, a selection
+anchor (`selection_anchor: Option<usize>`), blink timer, scroll offset,
+`multiline` and `mask` flags. It handles insert / backspace / delete / arrows /
+home / end / up-down (column-preserving) / Enter (newline in multiline, submit
+in single-line), skips control characters, and ignores typed characters while
+`Ctrl`/`Alt` is held so shortcuts do not leak into text.
+
+Selection behaviour:
+
+* `select_all()` (Ctrl+A) anchors at 0 and puts the caret at the end.
+* Typing (`insert_char` / `insert_str`) replaces the selection; Backspace and
+  Delete remove it.
+* `Shift+Left/Right/Home/End` (and `Shift+Up/Down`) extend the selection from
+  the anchor; plain arrows / Home / End collapse it first (Left/Right to the
+  selection start/end), and a mouse click clears the selection and places the
+  caret.
+* The field draws a purple selection block behind the selected range in both
+  single-line and wrapped multiline modes; masked fields highlight the bullet
+  cells the same way. Selection state is pure UI model (unit-tested without a
+  GPU).
+
 Autosave: editor 0.5 s after the last change, Day journal/plan 0.6 s.
+
+### Editor title behaviour
+
+* **New documents** created from the radial `New Note` submenu, `New Project`,
+  `New Mission`, Day `+ Event` / newly lazily-created daily Journal/Plan, and
+  wikilink ghost documents open with the title field focused and **all of its
+  default title selected** (`EditorState::new_focused` →
+  `take_pending_title_focus()`), so the first typed character replaces
+  `Untitled project`. Existing documents opened normally never steal focus.
+* **While the title field is focused**, an empty title stays empty in the UI
+  even if autosave runs: the draft (with the empty title) is written through
+  `Universe::upsert_doc` (the core stores the type default on disk), then
+  `EditorState::apply_save_sync` keeps the buffer empty, mirrors the snapshot,
+  and clears `dirty` so there is no autosave loop. Typing a name later saves
+  it normally.
+* **When focus leaves the title field** (blur to another field/button/tab,
+  overlay opened) `normalize_unfocused_title()` fills an empty/whitespace
+  title with `doc_type.default_title()`, trims surrounding spaces, syncs the
+  field, and marks the draft dirty so autosave persists it.
+* **On close/exit** `normalize_editor_title()` normalizes an empty title
+  before flushing, so the saved file gets `Untitled project` (or the matching
+  type default) and the editor closes normally. Reloading the editor from the
+  core after structured field changes preserves an actively edited title
+  buffer (including an empty one) instead of clobbering it.
 
 ---
 
@@ -217,11 +279,15 @@ Autosave: editor 0.5 s after the last change, Day journal/plan 0.6 s.
   `New Note` opens the 2×4 creation submenu (Note, Journal, Plan, Task, Event,
   Diary, Knowledge, List). Clicking outside closes the submenu first, then the
   ring; `Esc` does the same. Selecting a type creates the document via
-  `Universe::create_doc` and opens the editor.
+  `Universe::create_doc` and opens the editor with the title focused and
+  selected. Each octagonal button fits its 1–2 label lines and centres the
+  block above the bottom border (`New / Note` never overflows the frame).
 * **HUD** — logo, `QUAZAR`, `Your personal universe`, local time and date,
   bottom control hints (`WASD Move`, `Drag Pan`, `Wheel Zoom`, `Esc Back`)
   and the small planet emblem. Hidden on the first-launch hint and while
-  locked; hints are hidden while a window/radial is open.
+  locked; hints are hidden while a window/radial is open. `Alt+H` toggles the
+  entire HUD off/on at runtime (not persisted; windows, radial menu,
+  tooltips, toasts, selection chip and F3 diagnostics stay unaffected).
 * **Scene** — deterministic layout (`world.rs`): documents are stars coloured
   by type and arranged in sectors, projects are planets with member-task
   orbits, constellations group documents above, events are comets in the
@@ -267,7 +333,9 @@ Autosave: editor 0.5 s after the last change, Day journal/plan 0.6 s.
   dimming; volumes/mute/Test SFX; password set/change/remove with Argon2
   (`AppConfig::set_password`), idle lock cycle, `Lock now`; backup now,
   import/export Markdown, rebuild index, trash list/restore/empty; rename/
-  create/delete constellations; version/about info.
+  create/delete constellations. `About` is intentionally minimal: logo,
+  `QUAZAR`, `Version 0.3.0 — Pixel Edition` (from `CARGO_PKG_VERSION`),
+  `Rust + macroquad · 2D pixel renderer`, `Fully offline · local data only`.
 * **Lock screen** — full-screen drifting space background + centred ornate
   card (`QUAZAR / Event horizon access`, masked password field, `Unlock`,
   `Quit`). Wrong password: red edge flash, card shake, `Access denied`, field
@@ -275,7 +343,12 @@ Autosave: editor 0.5 s after the last change, Day journal/plan 0.6 s.
   ambient music resumes and the camera flies back to its pre-lock pose.
   `Esc` never bypasses the lock. Triggered at startup (password + config
   `lock_on_startup`), `Ctrl+L`, or idle timeout.
-* **Help (`F1`)** — scrollable controls reference built from `HELP_SECTIONS`.
+* **Hotkeys / Help (`F1` or `Ctrl+H`)** — aliases from anywhere except the
+  lock screen; toggles the scrollable `Hotkeys — Controls` window built from
+  `HELP_SECTIONS` (camera, radial menu, editor/title behaviour, search,
+  calendar/day, lock, `Alt+H`, `F3`, `F11`). If another overlay is open it
+  switches to Hotkeys; an open editor is flushed first (save failure keeps
+  the current state and toasts).
 * **Diagnostics (`F3` / config)** — FPS/frame time, scale + window size, doc/
   star/edge counts, camera pose/zoom, audio state.
 * **Backups** — on startup, when enabled and the newest backup is > 24 h old:
@@ -294,7 +367,8 @@ Autosave: editor 0.5 s after the last change, Day journal/plan 0.6 s.
 | Mouse wheel | Zoom in/out in quantized steps, anchored at cursor |
 | `Home` | Fly back to the black hole |
 | Click star / planet / comet / date | Fly to it and open editor (or Day) |
-| `F1` | Toggle Help window |
+| `F1` or `Ctrl+H` | Toggle the Hotkeys / Help window (also from a focused text field; never types `h`) |
+| `Alt+H` | Hide / show the HUD (logo, `QUAZAR` title, subtitle, clock/date, key hints, planet emblem); never types `h` |
 | `F3` | Toggle diagnostics overlay |
 | `F11` | Toggle fullscreen (`--fullscreen` starts fullscreen) |
 | `Ctrl+F` or `/` (when idle) | Open Search |
@@ -325,7 +399,7 @@ quazar [OPTIONS]
 
 Scenarios (`--scenario`): `radial`, `new_menu`, `search`, `calendar`, `day`,
 `tasks`, `missions`, `projects`, `universes`, `settings`, `settings_security`,
-`editor`, `editor_preview`, `editor_task`, `help`.
+`settings_about`, `editor`, `editor_preview`, `editor_task`, `help`.
 
 Scenarios only configure UI state; the lock screen and `--no-audio` still
 apply. Screenshots are taken from the blitted window framebuffer, so at
@@ -349,7 +423,10 @@ XDG_CACHE_HOME=$X/cache XDG_RUNTIME_DIR=$X/run DISPLAY=:1 \
 
 Everything is compiled in via `include_bytes!` relative to `../../../assets/`:
 
-* `assets/fonts/` — Press Start 2P, Silkscreen Regular/Bold, Pixelify Sans.
+* `assets/fonts/` — `JetBrainsMonoNerdFontMono-Regular.ttf` and
+  `JetBrainsMonoNerdFontMono-Bold.ttf` (plus `JetBrainsMonoNerdFont-OFL.txt`),
+  rasterized at runtime by fontdue into 1-bit atlases. Older pixel fonts in
+  the folder are no longer referenced or embedded by the app.
 * `assets/sprites/` — 12 PNGs: `blackhole` (144×96), `planet_terran`,
   `planet_ringed`, `planet_ice`, `comet`, `asteroid_a/b/c`, `nebula_a/b`,
   `sparkle`, `logo`.
@@ -407,16 +484,22 @@ selected by universe palette: `gargantua`/`quasar` → `ambient_singularity`,
 
 ## Tests
 
-`cargo test -p quazar --offline` runs 80 library unit tests (no window/GPU
+`cargo test -p quazar --offline` runs 105 library unit tests (no window/GPU
 required): CLI parsing and scenarios, `ViewportMap` integer-scale letterbox
-mapping and roundtrips, `TextEdit` editing/navigation, pixel-line and
-primitives checks, camera zoom/flight maths, world layout determinism and hit
-testing (including temporal visibility and member orbits), date/format
-parsing (local/UTC, recurrence helpers), checklist helpers, Markdown AST
-parsing and link classification, editor state/serialisation/conversion,
-calendar grid/re-anchoring, overlay/help invariants, backup rotation
-selection, audio WAV header validation/volume mixing, lock submit decision
-logic, UI-state and new-year helpers.
+mapping and roundtrips, `TextEdit` editing/navigation plus selection
+operations (insert/backspace/delete replace, Ctrl+A, Shift navigation,
+collapse, click-clears helper, masked fields, Ctrl+H/Alt+H chords do not
+type), pixel-line and primitives checks, camera zoom/flight maths, world
+layout determinism and hit testing (including temporal visibility and member
+orbits), date/format parsing (local/UTC, recurrence helpers), checklist
+helpers, Markdown AST parsing, link classification and tight-list inline
+preservation, editor state/serialisation/conversion, title-save sync helpers
+(empty title stays empty while active, blur/close normalizes to default, new
+doc focus/select flag), calendar grid/re-anchoring, overlay/help invariants,
+1-bit font atlas checks (glyph coverage, strict on/off alpha, integer
+advances, radial label fit), backup rotation selection, audio WAV header
+validation/volume mixing, lock submit decision logic, UI-state and new-year
+helpers.
 
 The binary is not covered by an automated GUI test harness; interface flows
 were exercised end-to-end with real injected input (kernel `uinput` through
@@ -434,5 +517,9 @@ for every scenario.
   on disk (documented in the UI and Help).
 * Search and Markdown preview are intentionally lightweight pixel renderers
   (no HTML, external images are blocked to alt text).
+* The pixel font atlases are prebuilt for integer sizes `7..=20`; text sizes
+  are clamped to that range, and characters outside the baked glyph set
+  (ASCII, Latin-1, UI punctuation/arrows/maths, Greek, basic Cyrillic) render
+  as `?`.
 * `--scenario` is a development/screenshot aid and never bypasses the lock
   screen.

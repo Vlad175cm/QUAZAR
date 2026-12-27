@@ -1,6 +1,6 @@
 # QUAZAR Pixel Edition — Controls
 
-QUAZAR has no permanent sidebars or dashboards. The pixel black hole at the centre is the control centre; everything else appears on demand. The same reference is available in-app with `F1`.
+QUAZAR has no permanent sidebars or dashboards. The pixel black hole at the centre is the control centre; everything else appears on demand. The same reference is available in-app with `Ctrl+H` or `F1` (Hotkeys panel), and `Alt+H` hides or shows the HUD.
 
 ## Exploring space
 
@@ -36,7 +36,10 @@ QUAZAR has no permanent sidebars or dashboards. The pixel black hole at the cent
 
 | Input | Action |
 |---|---|
+| New document opened | Title field is focused with its full default title selected — the first typed character replaces “Untitled …” |
 | Typing in title / body | Autosaves 0.5 s after the last change |
+| Title cleared while typing | The field stays empty while you type (autosave stores the default title in the vault but never overwrites your field); leaving the field or closing with it empty restores the default title |
+| `Ctrl+A` in a focused field | Select all text (typing, Backspace or Delete replaces the selection; `Shift` + arrows/Home/End extends it) |
 | `Ctrl+E` or Source/Preview button | Toggle Markdown source ↔ rendered preview |
 | `Ctrl+S` | Save immediately |
 | Click a checkbox in preview | Toggle that task item in the Markdown source |
@@ -73,18 +76,19 @@ If saving fails, the window stays open with the draft intact and closing is bloc
 
 | Input | Action |
 |---|---|
-| `Ctrl+L` | Lock the interface if a password is set (otherwise opens Settings → Security) |
+| `Ctrl+L` | Lock the interface (does nothing until a password is set in Settings → Security) |
 | Idle timeout | Settings → Security: Off / 5 / 15 / 30 / 60 minutes |
 | `Enter` / `Tab` | Submit password / move focus between password, Unlock and Quit |
 | `Esc` | Ignored while locked (no bypass) |
 
 The password locks the interface only; vault files remain plain Markdown on disk.
 
-## Windows, diagnostics & shell
+## HUD, hotkeys, diagnostics & shell
 
 | Input | Action |
 |---|---|
-| `F1` | Help — controls reference |
+| `Alt+H` | Hide / show the whole HUD (logo, title, subtitle, clock/date, key hints, planet emblem). Windows, menus, tooltips, toasts and F3 diagnostics stay visible; the state is not persisted |
+| `Ctrl+H` or `F1` | Toggle the Hotkeys (controls reference) panel — both keys are aliases and work from anywhere except the lock screen |
 | `F3` | Diagnostics overlay (FPS, frame time, logical scale, docs, audio, camera) |
 | `F11` | Toggle fullscreen / windowed |
 | `Esc` | Close the topmost layer, or clear the search selection and fly back |

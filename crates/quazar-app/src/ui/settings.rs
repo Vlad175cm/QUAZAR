@@ -11,7 +11,7 @@ use quazar_core::{AppConfig, BackupInfo, QualityPreset, TrashItem};
 
 use crate::app::{OverlayKind, QuazarApp, ToastKind};
 use crate::audio::Sfx;
-use crate::format::{fmt_bytes, fmt_datetime_utc, fmt_time_local};
+use crate::format::{fmt_bytes, fmt_datetime_utc};
 use crate::gfx::{
     text_field, BtnStyle, FieldStyle, FontKind, Ui, C_BORDER_DARK, C_DIM, C_GOLD, C_GOLD_BRIGHT,
     C_GREEN, C_LAVENDER, C_MUTED, C_RED, C_TEXT,
@@ -121,6 +121,18 @@ fn field_style() -> FieldStyle {
 
 fn cycle_pos<T: PartialEq + Copy>(order: &[T], cur: T) -> usize {
     order.iter().position(|x| *x == cur).unwrap_or(0)
+}
+
+/// Four minimal lines shown in Settings → About (name, version, stack,
+/// offline note). Kept in one place so the tab and its regression test share
+/// the exact en-dash / middle-dot punctuation.
+pub(crate) fn about_lines() -> [String; 4] {
+    [
+        "QUAZAR".to_string(),
+        format!("Version {} — Pixel Edition", env!("CARGO_PKG_VERSION")),
+        "Rust + macroquad · 2D pixel renderer".to_string(),
+        "Fully offline · local data only".to_string(),
+    ]
 }
 
 impl QuazarApp {
@@ -1195,59 +1207,21 @@ impl QuazarApp {
                 }
             }
             SettingsTab::About => {
-                let mut y = top;
+                let _ = (cw, C_GOLD);
+                let y = top;
                 ui.sprite_center(
                     "logo",
                     cx + 22.0,
-                    y + 20.0,
+                    y + 22.0,
                     Some(Vec2::new(40.0, 40.0)),
                     Color::new(1.0, 1.0, 1.0, 1.0),
                 );
-                ui.text(
-                    FontKind::LabelBold,
-                    12,
-                    C_GOLD_BRIGHT,
-                    cx + 50.0,
-                    y + 4.0,
-                    "QUAZAR Pixel Edition",
-                );
-                ui.text(
-                    FontKind::Label,
-                    9,
-                    C_LAVENDER,
-                    cx + 50.0,
-                    y + 20.0,
-                    &format!("Version {}", env!("CARGO_PKG_VERSION")),
-                );
-                ui.text(
-                    FontKind::Label,
-                    8,
-                    C_MUTED,
-                    cx + 50.0,
-                    y + 32.0,
-                    "2D pixel universe for your personal knowledge",
-                );
-                y += 52.0;
-                let line = |ui: &Ui, y: &mut f32, text: &str, color: Color| {
-                    let h = ui.wrapped(FontKind::Body, 12, color, cx, *y, cw, text, 14.0, 4);
-                    *y += h + 6.0;
-                };
-                line(ui, &mut y, "Built on quazar-core (file-first Markdown vault, SQLite FTS5 search, tasks, calendar, links, Argon2 passwords) and macroquad 0.4.16 for 2D pixel rendering.", C_LAVENDER);
-                line(ui, &mut y, "Fonts: Press Start 2P, Silkscreen and Pixelify Sans (SIL Open Font License 1.1, embedded).", C_LAVENDER);
-                line(ui, &mut y, "Sprites, icons and chiptune audio were generated procedurally for QUAZAR and embedded into the binary.", C_LAVENDER);
-                let logs = "Logs: stderr — run with RUST_LOG=info or RUST_LOG=debug.";
-                ui.wrapped(FontKind::Label, 9, C_MUTED, cx, y, cw, logs, 13.0, 2);
-                y += 20.0;
-                let paths = format!(
-                    "Vault: {}\nConfig: {}",
-                    self.config.vault_root.display(),
-                    self.paths.config_dir.display()
-                );
-                let h = ui.wrapped(FontKind::Label, 8, C_MUTED, cx, y, cw, &paths, 12.0, 4);
-                y += h + 6.0;
-                let keys = "Shortcuts: F1 Help · F3 Diagnostics · F11 Fullscreen · Ctrl+F Search · Ctrl+E Source/Preview · Ctrl+S Save · Ctrl+L Lock";
-                ui.wrapped(FontKind::Label, 9, C_GOLD, cx, y, cw, keys, 13.0, 3);
-                let _ = fmt_time_local(chrono::Local::now());
+                let tx = cx + 54.0;
+                let lines = about_lines();
+                ui.text(FontKind::Heading, 16, C_GOLD_BRIGHT, tx, y + 3.0, &lines[0]);
+                ui.text(FontKind::Label, 10, C_LAVENDER, tx, y + 25.0, &lines[1]);
+                ui.text(FontKind::Label, 9, C_LAVENDER, tx, y + 40.0, &lines[2]);
+                ui.text(FontKind::Label, 9, C_MUTED, tx, y + 53.0, &lines[3]);
             }
         }
 
@@ -1321,5 +1295,20 @@ mod tests {
         assert_eq!(cycle_pos(&DIM_DAYS, 999), 0);
         assert_eq!(CONST_COLORS.len(), 6);
         assert!(!local_now_label().is_empty());
+    }
+
+    #[test]
+    fn about_tab_lines_match_the_minimal_about_spec() {
+        let lines = about_lines();
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0], "QUAZAR");
+        assert_eq!(
+            lines[1],
+            format!("Version {} — Pixel Edition", env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(lines[1], "Version 0.3.0 — Pixel Edition");
+        assert!(lines[1].contains(env!("CARGO_PKG_VERSION")));
+        assert_eq!(lines[2], "Rust + macroquad · 2D pixel renderer");
+        assert_eq!(lines[3], "Fully offline · local data only");
     }
 }

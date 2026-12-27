@@ -134,6 +134,17 @@ impl InputFrame {
         keys.iter().any(|k| self.keys_pressed.contains(k))
     }
 
+    /// True when this frame asks to toggle the HUD (`Alt+H`).
+    pub fn wants_hud_toggle(&self) -> bool {
+        self.alt && self.key_pressed(KeyCode::H)
+    }
+
+    /// True when this frame asks to toggle the Hotkeys/Help panel
+    /// (`F1` or `Ctrl+H`).
+    pub fn wants_help_toggle(&self) -> bool {
+        self.key_pressed(KeyCode::F1) || (self.ctrl && self.key_pressed(KeyCode::H))
+    }
+
     /// True when the frame contains any user activity (resets idle timer).
     pub fn any_activity(&self) -> bool {
         self.left_pressed
@@ -188,6 +199,9 @@ pub struct TextEdit {
     pub text: String,
     /// Caret position as a byte index on a UTF-8 char boundary.
     pub cursor: usize,
+    /// Selection anchor (byte index). `None` when there is no active
+    /// selection; the selected range is `anchor..cursor` (either order).
+    pub selection_anchor: Option<usize>,
     /// Seconds since the caret last moved (drives blinking).
     pub blink: f32,
     /// Pixel scroll offset kept by the renderer (vertical for multiline,
@@ -231,6 +245,7 @@ impl TextEdit {
             self.text.push_str(&s.replace(['\n', '\r'], " "));
         }
         self.cursor = self.text.len();
+        self.selection_anchor = None;
         self.scroll = 0.0;
         self.blink = 0.0;
     }
@@ -238,12 +253,61 @@ impl TextEdit {
     pub fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;
+        self.selection_anchor = None;
         self.scroll = 0.0;
         self.blink = 0.0;
     }
 
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
+    }
+
+    /// Selected byte range `(start, end)` in ascending order, or `None` when
+    /// nothing is selected. Both ends always lie on char boundaries.
+    pub fn selection(&self) -> Option<(usize, usize)> {
+        let anchor = self.selection_anchor?;
+        let a = anchor.min(self.text.len());
+        let b = self.cursor.min(self.text.len());
+        if a == b {
+            return None;
+        }
+        let (start, end) = if a < b { (a, b) } else { (b, a) };
+        if !self.text.is_char_boundary(start) || !self.text.is_char_boundary(end) {
+            return None;
+        }
+        Some((start, end))
+    }
+
+    /// Select the entire contents (caret at the end). Returns true when there
+    /// is something to select.
+    pub fn select_all(&mut self) -> bool {
+        if self.text.is_empty() {
+            self.cursor = 0;
+            self.selection_anchor = None;
+            return false;
+        }
+        self.selection_anchor = Some(0);
+        self.cursor = self.text.len();
+        self.blink = 0.0;
+        true
+    }
+
+    /// Drop any active selection without moving the caret.
+    pub fn clear_selection(&mut self) {
+        self.selection_anchor = None;
+    }
+
+    /// Delete the selected range, leaving the caret at its start.
+    fn delete_selection(&mut self) -> bool {
+        let Some((start, end)) = self.selection() else {
+            self.selection_anchor = None;
+            return false;
+        };
+        self.text.replace_range(start..end, "");
+        self.cursor = start;
+        self.selection_anchor = None;
+        self.blink = 0.0;
+        true
     }
 
     fn prev_boundary(&self, idx: usize) -> usize {
@@ -274,6 +338,17 @@ impl TextEdit {
         if self.cursor > self.text.len() || !self.text.is_char_boundary(self.cursor) {
             self.cursor = self.text.len();
         }
+        if let Some(a) = self.selection_anchor {
+            let mut c = a.min(self.text.len());
+            while c > 0 && !self.text.is_char_boundary(c) {
+                c -= 1;
+            }
+            self.selection_anchor = if Some(c) == Some(self.cursor) {
+                None
+            } else {
+                Some(c)
+            };
+        }
     }
 
     fn touch(&mut self) -> bool {
@@ -282,7 +357,23 @@ impl TextEdit {
         true
     }
 
-    /// Insert one character at the caret. Returns true when changed.
+    fn begin_extend(&mut self) {
+        self.anchor();
+        if self.selection_anchor.is_none() {
+            self.selection_anchor = Some(self.cursor);
+        }
+    }
+
+    fn finish_extend(&mut self) -> bool {
+        let moved = self.selection_anchor != Some(self.cursor);
+        if !moved {
+            self.selection_anchor = None;
+        }
+        moved
+    }
+
+    /// Insert one character at the caret. An active selection is replaced.
+    /// Returns true when changed.
     pub fn insert_char(&mut self, ch: char) -> bool {
         if ch == '\r' {
             return false;
@@ -295,6 +386,7 @@ impl TextEdit {
             return false;
         }
         self.anchor();
+        self.delete_selection();
         self.text.insert(self.cursor, ch);
         self.cursor += ch.len_utf8();
         self.touch()
@@ -311,6 +403,9 @@ impl TextEdit {
 
     pub fn backspace(&mut self) -> bool {
         self.anchor();
+        if self.delete_selection() {
+            return true;
+        }
         if self.cursor == 0 {
             return false;
         }
@@ -322,6 +417,9 @@ impl TextEdit {
 
     pub fn delete(&mut self) -> bool {
         self.anchor();
+        if self.delete_selection() {
+            return true;
+        }
         if self.cursor >= self.text.len() {
             return false;
         }
@@ -332,6 +430,12 @@ impl TextEdit {
 
     pub fn move_left(&mut self) -> bool {
         self.anchor();
+        if let Some((start, _)) = self.selection() {
+            self.cursor = start;
+            self.selection_anchor = None;
+            self.blink = 0.0;
+            return true;
+        }
         if self.cursor > 0 {
             self.cursor = self.prev_boundary(self.cursor);
             self.blink = 0.0;
@@ -342,12 +446,38 @@ impl TextEdit {
 
     pub fn move_right(&mut self) -> bool {
         self.anchor();
+        if let Some((_, end)) = self.selection() {
+            self.cursor = end;
+            self.selection_anchor = None;
+            self.blink = 0.0;
+            return true;
+        }
         if self.cursor < self.text.len() {
             self.cursor = self.next_boundary(self.cursor);
             self.blink = 0.0;
             return true;
         }
         false
+    }
+
+    /// Shift+Left: extend (or start) a selection one char to the left.
+    pub fn move_left_extend(&mut self) -> bool {
+        self.begin_extend();
+        if self.cursor > 0 {
+            self.cursor = self.prev_boundary(self.cursor);
+        }
+        self.blink = 0.0;
+        self.finish_extend()
+    }
+
+    /// Shift+Right: extend (or start) a selection one char to the right.
+    pub fn move_right_extend(&mut self) -> bool {
+        self.begin_extend();
+        if self.cursor < self.text.len() {
+            self.cursor = self.next_boundary(self.cursor);
+        }
+        self.blink = 0.0;
+        self.finish_extend()
     }
 
     fn line_start(&self, pos: usize) -> usize {
@@ -366,6 +496,7 @@ impl TextEdit {
 
     pub fn move_home(&mut self) -> bool {
         self.anchor();
+        self.selection_anchor = None;
         let target = if self.multiline {
             self.line_start(self.cursor)
         } else {
@@ -379,6 +510,7 @@ impl TextEdit {
 
     pub fn move_end(&mut self) -> bool {
         self.anchor();
+        self.selection_anchor = None;
         let target = if self.multiline {
             self.line_end(self.cursor)
         } else {
@@ -388,6 +520,28 @@ impl TextEdit {
         self.cursor = target;
         self.blink = 0.0;
         moved
+    }
+
+    pub fn move_home_extend(&mut self) -> bool {
+        self.begin_extend();
+        self.cursor = if self.multiline {
+            self.line_start(self.cursor)
+        } else {
+            0
+        };
+        self.blink = 0.0;
+        self.finish_extend()
+    }
+
+    pub fn move_end_extend(&mut self) -> bool {
+        self.begin_extend();
+        self.cursor = if self.multiline {
+            self.line_end(self.cursor)
+        } else {
+            self.text.len()
+        };
+        self.blink = 0.0;
+        self.finish_extend()
     }
 
     fn line_col(&self, pos: usize) -> usize {
@@ -404,47 +558,90 @@ impl TextEdit {
         line_end
     }
 
-    fn move_vertical(&mut self, up: bool) -> bool {
+    fn move_vertical(&mut self, up: bool, extend: bool) -> bool {
         self.anchor();
+        if extend {
+            self.begin_extend();
+        } else {
+            self.selection_anchor = None;
+        }
         if !self.multiline {
-            return false;
+            return if extend { self.finish_extend() } else { false };
         }
         let start = self.line_start(self.cursor);
         let col = self.line_col(self.cursor);
+        let mut moved = false;
         if up {
-            if start == 0 {
-                return false;
+            if start > 0 {
+                let prev_start = self.line_start(start - 1);
+                self.cursor = self.byte_at_col(prev_start, col);
+                moved = true;
             }
-            let prev_start = self.line_start(start - 1);
-            self.cursor = self.byte_at_col(prev_start, col);
         } else {
             let end = self.line_end(self.cursor);
-            if end >= self.text.len() {
-                return false;
+            if end < self.text.len() {
+                let next_start = end + 1;
+                self.cursor = self.byte_at_col(next_start, col);
+                moved = true;
             }
-            let next_start = end + 1;
-            self.cursor = self.byte_at_col(next_start, col);
         }
-        self.blink = 0.0;
-        true
+        if moved {
+            self.blink = 0.0;
+        }
+        if extend {
+            self.finish_extend();
+            moved
+        } else {
+            moved
+        }
     }
 
     pub fn move_up(&mut self) -> bool {
-        self.move_vertical(true)
+        self.move_vertical(true, false)
     }
 
     pub fn move_down(&mut self) -> bool {
-        self.move_vertical(false)
+        self.move_vertical(false, false)
+    }
+
+    pub fn move_up_extend(&mut self) -> bool {
+        self.move_vertical(true, true)
+    }
+
+    pub fn move_down_extend(&mut self) -> bool {
+        self.move_vertical(false, true)
     }
 
     /// Apply one frame of keyboard input. `ctrl`/`alt` combinations are left
-    /// to the application (shortcuts such as Ctrl+S / Ctrl+E).
+    /// to the application (shortcuts such as Ctrl+S / Ctrl+E); only Ctrl+A is
+    /// handled here (select all).
     pub fn handle(&mut self, input: &InputFrame) -> EditResult {
         let mut res = EditResult::default();
         for key in &input.keys_pressed {
             match key {
+                KeyCode::A if input.ctrl => {
+                    self.select_all();
+                }
                 KeyCode::Backspace => res.changed |= self.backspace(),
                 KeyCode::Delete => res.changed |= self.delete(),
+                KeyCode::Left if input.shift => {
+                    self.move_left_extend();
+                }
+                KeyCode::Right if input.shift => {
+                    self.move_right_extend();
+                }
+                KeyCode::Up if input.shift => {
+                    self.move_up_extend();
+                }
+                KeyCode::Down if input.shift => {
+                    self.move_down_extend();
+                }
+                KeyCode::Home if input.shift => {
+                    self.move_home_extend();
+                }
+                KeyCode::End if input.shift => {
+                    self.move_end_extend();
+                }
                 KeyCode::Left => {
                     self.move_left();
                 }
@@ -673,6 +870,213 @@ mod tests {
         let r = m.handle(&InputFrame::typed("b", &[KeyCode::Enter]));
         assert!(r.changed && !r.submitted);
         assert_eq!(m.text, "a\nb");
+    }
+
+    #[test]
+    fn text_selection_insert_replaces_and_backspace_delete_remove_selection() {
+        let mut e = TextEdit::single().with_text("Untitled project");
+        assert!(e.select_all());
+        assert_eq!(e.selection(), Some((0, e.text.len())));
+        assert!(e.insert_char('X'));
+        assert_eq!(e.text, "X");
+        assert_eq!(e.cursor, 1);
+        assert_eq!(e.selection(), None, "typing replaces the selection");
+
+        // Backspace deletes the whole selection.
+        let mut e = TextEdit::single().with_text("hello world");
+        e.selection_anchor = Some(2);
+        e.cursor = 7;
+        assert_eq!(e.selection(), Some((2, 7)));
+        assert!(e.backspace());
+        assert_eq!(e.text, "heorld");
+        assert_eq!(e.cursor, 2);
+        assert_eq!(e.selection(), None);
+
+        // Delete removes the whole selection too.
+        let mut e = TextEdit::single().with_text("hello world");
+        e.selection_anchor = Some(6);
+        e.cursor = 11;
+        assert!(e.delete());
+        assert_eq!(e.text, "hello ");
+        assert_eq!(e.cursor, 6);
+        assert_eq!(e.selection(), None);
+
+        // insert_str replaces the selection with the first char only.
+        let mut e = TextEdit::single().with_text("abcdef");
+        e.select_all();
+        assert!(e.insert_str("XY"));
+        assert_eq!(e.text, "XY");
+    }
+
+    #[test]
+    fn text_selection_ctrl_a_and_shift_navigation() {
+        let mut e = TextEdit::single().with_text("hello");
+        let ctrl_a = InputFrame {
+            keys_pressed: vec![KeyCode::A],
+            ctrl: true,
+            ..Default::default()
+        };
+        let r = e.handle(&ctrl_a);
+        assert!(!r.changed);
+        assert_eq!(e.selection(), Some((0, 5)));
+        assert_eq!(e.cursor, 5);
+
+        // Collapse to the end, then Shift+Left extends backwards from there.
+        e.handle(&InputFrame {
+            keys_pressed: vec![KeyCode::Right],
+            shift: false,
+            ..Default::default()
+        });
+        assert_eq!(e.selection(), None);
+        assert_eq!(e.cursor, 5);
+        let shift_left = InputFrame {
+            keys_pressed: vec![KeyCode::Left, KeyCode::Left],
+            shift: true,
+            ..Default::default()
+        };
+        e.handle(&shift_left);
+        assert_eq!(e.selection(), Some((3, 5)));
+        assert_eq!(e.cursor, 3);
+
+        // Shift+Home keeps the anchor (5) and moves the caret to the start.
+        e.handle(&InputFrame {
+            keys_pressed: vec![KeyCode::Home],
+            shift: true,
+            ..Default::default()
+        });
+        assert_eq!(e.selection(), Some((0, 5)));
+        assert_eq!(e.cursor, 0);
+
+        // Shift+End extends back to the anchor, collapsing the selection.
+        e.handle(&InputFrame {
+            keys_pressed: vec![KeyCode::End],
+            shift: true,
+            ..Default::default()
+        });
+        assert_eq!(e.selection(), None);
+        assert_eq!(e.cursor, 5);
+
+        // Shift+Home then Shift+Right shrink the selection from the left.
+        e.handle(&InputFrame {
+            keys_pressed: vec![KeyCode::Home],
+            shift: true,
+            ..Default::default()
+        });
+        e.handle(&InputFrame {
+            keys_pressed: vec![KeyCode::Right, KeyCode::Right],
+            shift: true,
+            ..Default::default()
+        });
+        assert_eq!(e.selection(), Some((2, 5)));
+        assert_eq!(e.cursor, 2);
+
+        // Plain arrows collapse the selection first.
+        e.handle(&InputFrame {
+            keys_pressed: vec![KeyCode::Left],
+            shift: false,
+            ..Default::default()
+        });
+        assert_eq!(e.selection(), None);
+        assert_eq!(e.cursor, 2, "Left collapses to selection start");
+
+        e.select_all();
+        e.handle(&InputFrame {
+            keys_pressed: vec![KeyCode::Right],
+            shift: false,
+            ..Default::default()
+        });
+        assert_eq!(e.selection(), None);
+        assert_eq!(e.cursor, 5, "Right collapses to selection end");
+
+        e.select_all();
+        e.handle(&InputFrame {
+            keys_pressed: vec![KeyCode::Home],
+            shift: false,
+            ..Default::default()
+        });
+        assert_eq!(e.selection(), None);
+        assert_eq!(e.cursor, 0);
+
+        e.select_all();
+        e.handle(&InputFrame {
+            keys_pressed: vec![KeyCode::End],
+            shift: false,
+            ..Default::default()
+        });
+        assert_eq!(e.selection(), None);
+        assert_eq!(e.cursor, 5);
+
+        // Clear selection keeps the caret (mouse click path).
+        e.select_all();
+        e.clear_selection();
+        assert_eq!(e.selection(), None);
+        assert_eq!(e.cursor, 5);
+
+        // Shift at the text edge yields no selection.
+        let mut edge = TextEdit::single().with_text("ab");
+        edge.cursor = 0;
+        edge.handle(&InputFrame {
+            keys_pressed: vec![KeyCode::Left],
+            shift: true,
+            ..Default::default()
+        });
+        assert_eq!(edge.selection(), None);
+        assert_eq!(edge.cursor, 0);
+    }
+
+    #[test]
+    fn text_selection_alt_and_ctrl_chords_do_not_insert_h() {
+        let mut e = TextEdit::single().with_text("keep");
+        e.select_all();
+        let ctrl_h = InputFrame {
+            keys_pressed: vec![KeyCode::H],
+            chars: vec!['h'],
+            ctrl: true,
+            ..Default::default()
+        };
+        let r = e.handle(&ctrl_h);
+        assert!(!r.changed, "Ctrl+H must not type into the field");
+        assert_eq!(e.text, "keep");
+        assert_eq!(e.selection(), Some((0, 4)), "selection untouched");
+
+        let alt_h = InputFrame {
+            keys_pressed: vec![KeyCode::H],
+            chars: vec!['h'],
+            alt: true,
+            ..Default::default()
+        };
+        let r = e.handle(&alt_h);
+        assert!(!r.changed, "Alt+H must not type into the field");
+        assert_eq!(e.text, "keep");
+
+        assert!(ctrl_h.wants_help_toggle());
+        assert!(alt_h.wants_hud_toggle());
+        assert!(!ctrl_h.wants_hud_toggle());
+        assert!(!alt_h.wants_help_toggle());
+        let f1 = InputFrame::typed("", &[KeyCode::F1]);
+        assert!(f1.wants_help_toggle());
+        assert!(!f1.wants_hud_toggle());
+        let plain_h = InputFrame::typed("h", &[KeyCode::H]);
+        assert!(!plain_h.wants_help_toggle());
+        assert!(!plain_h.wants_hud_toggle());
+    }
+
+    #[test]
+    fn text_selection_masked_fields_edit_and_select_the_same() {
+        let mut e = TextEdit::masked().with_text("secret");
+        assert!(e.select_all());
+        assert_eq!(e.selection(), Some((0, 6)));
+        assert!(e.insert_char('*'));
+        assert_eq!(e.text, "*");
+        assert_eq!(e.cursor, 1);
+        assert!(e.mask);
+
+        // Multi-line selection replacement across lines.
+        let mut m = TextEdit::multi().with_text("one\ntwo");
+        m.selection_anchor = Some(2);
+        m.cursor = 5;
+        assert!(m.insert_str("X"));
+        assert_eq!(m.text, "onXwo");
     }
 
     #[test]

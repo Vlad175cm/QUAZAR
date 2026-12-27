@@ -5,8 +5,11 @@
 //! per-frame input snapshot, fonts and assets, and tracks click/hover capture
 //! so that exactly one widget reacts to a press.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use fontdue::{Font as FdFont, FontSettings};
 use macroquad::prelude::*;
-use macroquad::text::{draw_text_ex, load_ttf_font_from_bytes, measure_text, Font, TextParams};
 
 use crate::assets::Assets;
 use crate::input::{InputFrame, TextEdit};
@@ -77,63 +80,397 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
 }
 
 // ---------------------------------------------------------------------------
-// Fonts
+// Fonts — 1-bit pixel renderer (fontdue → nearest-filtered atlas → quads)
 // ---------------------------------------------------------------------------
+//
+// Every string in the UI is rasterized with fontdue at an integer pixel size,
+// thresholded to strictly on/off pixels and packed into nearest-filtered
+// RGBA atlases. Drawing emits one pixel-aligned textured quad per glyph and
+// advances by an integer number of pixels, so layout (`text_width`,
+// wrapping, truncation, fit_label) and rendering agree exactly and stay crisp
+// on the integer-scaled 720×450 canvas.
 
-pub const FONT_PRESS_START: &[u8] =
-    include_bytes!("../../../assets/fonts/PressStart2P-Regular.ttf");
-pub const FONT_SILKSCREEN: &[u8] = include_bytes!("../../../assets/fonts/Silkscreen-Regular.ttf");
-pub const FONT_SILKSCREEN_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Silkscreen-Bold.ttf");
-pub const FONT_PIXELIFY: &[u8] = include_bytes!("../../../assets/fonts/PixelifySans.ttf");
+pub const FONT_REGULAR_TTF: &[u8] =
+    include_bytes!("../../../assets/fonts/JetBrainsMonoNerdFontMono-Regular.ttf");
+pub const FONT_BOLD_TTF: &[u8] =
+    include_bytes!("../../../assets/fonts/JetBrainsMonoNerdFontMono-Bold.ttf");
 
-/// Font roles used across the UI.
+/// Font roles used across the UI. All roles use JetBrainsMono Nerd Font Mono:
+/// Heading/LabelBold are the Bold face, Label/Body the Regular face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FontKind {
-    /// Press Start 2P — headings, logo, clock, big titles.
+    /// Bold — logo, HUD clock, lock title, Markdown H1.
     Heading,
-    /// Silkscreen Regular — labels, HUD hints, small text.
+    /// Regular — labels, HUD hints, small text.
     Label,
-    /// Silkscreen Bold — button text, window titles, emphasis labels.
+    /// Bold — button text, window titles, emphasis labels.
     LabelBold,
-    /// Pixelify Sans — body text, Markdown preview, source editor.
+    /// Regular — body text, Markdown preview, source editor.
     Body,
 }
 
-/// Embedded fonts loaded once at startup.
+/// Which embedded face a role uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FontFace {
+    Regular,
+    Bold,
+}
+
+impl FontKind {
+    pub fn face(self) -> FontFace {
+        match self {
+            FontKind::Heading | FontKind::LabelBold => FontFace::Bold,
+            FontKind::Label | FontKind::Body => FontFace::Regular,
+        }
+    }
+}
+
+/// Smallest / largest integer pixel size with a prebuilt atlas.
+pub const MIN_FONT_SIZE: u16 = 7;
+pub const MAX_FONT_SIZE: u16 = 20;
+/// Coverage threshold (0..1) turning anti-aliased coverage into a single
+/// on/off pixel. 0.50 keeps bold strokes solid while trimming antialias
+/// fringes; the sizes where JetBrains Mono's thin regular stems fall between
+/// coverage levels (8 px, 10 px) are remapped by [`raster_size`].
+pub const PIXEL_THRESHOLD: f32 = 0.5;
+/// JetBrains Mono advance ratio (0.6 em), used only as a last-resort fallback.
+const MONO_ADVANCE_EM: f32 = 0.6;
+
+/// Physical size used to rasterize/advance a requested logical size.
+///
+/// JBM Mono's regular 10 px glyphs put the middle stem of `m` (and `w`) at
+/// ~0.37 coverage, so thresholding turns `m` into a blob (`<= 0.35`) or an
+/// `n` (`>= 0.38`). Rasterizing 10 → 11 and 8 → 9 instead gives clean 1-bit
+/// stems (same advance for 8→9, +1 px for 10→11), and the cap-height box
+/// still fits the nominal requested height box.
+pub fn raster_size(_face: FontFace, size: u16) -> u16 {
+    let size = size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+    match size {
+        8 => 9,
+        10 => 11,
+        _ => size,
+    }
+}
+
+/// Characters baked into every atlas: printable ASCII, Latin-1, the UI
+/// punctuation/arrow/math symbols, Greek and basic Cyrillic. Unknown
+/// characters fall back to `?`.
+pub fn pixel_charset() -> Vec<char> {
+    let mut chars: Vec<char> = Vec::new();
+    let mut push = |c: char| {
+        if !chars.contains(&c) {
+            chars.push(c);
+        }
+    };
+    for c in ' '..='~' {
+        push(c);
+    }
+    for code in 0x00A0u32..=0x00FF {
+        if let Some(c) = char::from_u32(code) {
+            push(c);
+        }
+    }
+    for c in "—–−·•×…←→↑↓✓▸◂°’“”≈∂π□".chars() {
+        push(c);
+    }
+    for code in 0x0370u32..=0x03FF {
+        if let Some(c) = char::from_u32(code) {
+            push(c);
+        }
+    }
+    for code in 0x0400u32..=0x045F {
+        if let Some(c) = char::from_u32(code) {
+            push(c);
+        }
+    }
+    chars
+}
+
+/// One glyph inside an atlas (all coordinates in integer pixels).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Glyph {
+    tex_x: u16,
+    tex_y: u16,
+    w: u16,
+    h: u16,
+    /// Horizontal offset from the pen to the bitmap's left edge.
+    xmin: i16,
+    /// Vertical offset from the baseline to the bitmap's bottom edge
+    /// (positive up, fontdue convention).
+    ymin: i16,
+    /// Integer pixel advance.
+    advance: i16,
+}
+
+/// A rasterized glyph before packing.
+struct RasterGlyph {
+    ch: char,
+    w: usize,
+    h: usize,
+    xmin: i32,
+    ymin: i32,
+    advance: i32,
+    /// 0/1 pixels, row-major from the top-left of the glyph bitmap.
+    pixels: Vec<u8>,
+}
+
+fn rasterize_glyph(font: &FdFont, ch: char, size: u16) -> RasterGlyph {
+    let (m, coverage) = font.rasterize(ch, size as f32);
+    let threshold = (PIXEL_THRESHOLD * 255.0).round() as u8;
+    let pixels: Vec<u8> = coverage
+        .into_iter()
+        .map(|c| u8::from(c >= threshold))
+        .collect();
+    RasterGlyph {
+        ch,
+        w: m.width,
+        h: m.height,
+        xmin: m.xmin,
+        ymin: m.ymin,
+        advance: (m.advance_width.round() as i32).max(1),
+        pixels,
+    }
+}
+
+/// Baseline offset from the top-left `y` passed to `Ui::text`, chosen so the
+/// cap-height box (`M`) is vertically centred in the nominal `size` box.
+fn baseline_offset(font: &FdFont, size: u16) -> i32 {
+    let m = font.metrics('M', size as f32);
+    let cap_h = (m.height as i32 + m.ymin).max(1);
+    let pad = ((size as i32 - cap_h).max(0) as f32 / 2.0).round() as i32;
+    pad + cap_h
+}
+
+fn glyph_advance(font: &FdFont, ch: char, size: u16) -> i32 {
+    (font.metrics(ch, size as f32).advance_width.round() as i32).max(1)
+}
+
+/// Baked charset, computed once for pure measurements.
+fn baked_charset() -> &'static [char] {
+    static CHARSET: OnceLock<Vec<char>> = OnceLock::new();
+    CHARSET.get_or_init(pixel_charset).as_slice()
+}
+
+/// True when `ch` is actually baked into the atlases: it must be part of
+/// [`pixel_charset`] and present in the font. Everything else renders and
+/// measures with the `?` fallback glyph.
+fn is_baked(font: &FdFont, charset: &[char], ch: char) -> bool {
+    charset.contains(&ch) && font.has_glyph(ch)
+}
+
+fn fallback_advance(font: &FdFont, size: u16) -> i32 {
+    if font.has_glyph('?') {
+        glyph_advance(font, '?', size)
+    } else {
+        (size as f32 * MONO_ADVANCE_EM).round().max(1.0) as i32
+    }
+}
+
+/// Pure (GPU-free) text width for `face`/`size`, using the same integer
+/// advances and baked-charset / `?` fallback rules as the atlases. Useful
+/// for layout tests and font probes.
+pub fn measure_face(face: FontFace, size: u16, s: &str) -> f32 {
+    let font = pure_font(face);
+    let size = raster_size(face, size);
+    let charset = baked_charset();
+    let fallback = fallback_advance(font, size);
+    let mut w = 0i32;
+    for ch in s.chars() {
+        let ch = match ch {
+            '\n' | '\r' | '\t' => ' ',
+            c => c,
+        };
+        if is_baked(font, charset, ch) {
+            w += glyph_advance(font, ch, size);
+        } else {
+            w += fallback;
+        }
+    }
+    w as f32
+}
+
+static PURE_REGULAR: OnceLock<FdFont> = OnceLock::new();
+static PURE_BOLD: OnceLock<FdFont> = OnceLock::new();
+
+fn pure_font(face: FontFace) -> &'static FdFont {
+    match face {
+        FontFace::Regular => PURE_REGULAR.get_or_init(|| {
+            FdFont::from_bytes(FONT_REGULAR_TTF, FontSettings::default())
+                .expect("embedded JetBrainsMono Nerd Font Mono Regular")
+        }),
+        FontFace::Bold => PURE_BOLD.get_or_init(|| {
+            FdFont::from_bytes(FONT_BOLD_TTF, FontSettings::default())
+                .expect("embedded JetBrainsMono Nerd Font Mono Bold")
+        }),
+    }
+}
+
+/// Packed atlas contents before GPU upload (pure; testable without a window).
+struct PackedAtlas {
+    width: u16,
+    height: u16,
+    pixels: Vec<u8>,
+    glyphs: Vec<(char, Glyph)>,
+    fallback: Glyph,
+    ascent: i32,
+}
+
+fn build_packed_atlas(font: &FdFont, size: u16, charset: &[char]) -> PackedAtlas {
+    let mut raster: Vec<RasterGlyph> = Vec::new();
+    for &ch in charset {
+        if font.has_glyph(ch) {
+            raster.push(rasterize_glyph(font, ch, size));
+        }
+    }
+    if !raster.iter().any(|g| g.ch == '?') && font.has_glyph('?') {
+        raster.push(rasterize_glyph(font, '?', size));
+    }
+    if raster.is_empty() {
+        raster.push(rasterize_glyph(font, ' ', size));
+    }
+    let n = raster.len();
+    let max_w = raster.iter().map(|g| g.w).max().unwrap_or(1).max(1);
+    let max_h = raster.iter().map(|g| g.h).max().unwrap_or(1).max(1);
+    // 1 px transparent gutter around every cell keeps neighbouring glyphs
+    // from touching even if a future filter mode changes.
+    let cell_w = max_w + 1;
+    let cell_h = max_h + 1;
+    let cols = (n as f32).sqrt().ceil().max(1.0) as usize;
+    let rows = n.div_ceil(cols);
+    let width = (cols * cell_w) as u16;
+    let height = (rows * cell_h) as u16;
+    let mut pixels = vec![0u8; width as usize * height as usize * 4];
+    let mut glyphs = Vec::with_capacity(n);
+    for (i, g) in raster.iter().enumerate() {
+        let gx = (i % cols) * cell_w;
+        let gy = (i / cols) * cell_h;
+        for row in 0..g.h {
+            for col in 0..g.w {
+                if g.pixels.get(row * g.w + col).copied().unwrap_or(0) != 0 {
+                    let px = gx + col;
+                    let py = gy + row;
+                    let idx = (py * width as usize + px) * 4;
+                    pixels[idx] = 255;
+                    pixels[idx + 1] = 255;
+                    pixels[idx + 2] = 255;
+                    pixels[idx + 3] = 255;
+                }
+            }
+        }
+        glyphs.push((
+            g.ch,
+            Glyph {
+                tex_x: gx as u16,
+                tex_y: gy as u16,
+                w: g.w as u16,
+                h: g.h as u16,
+                xmin: g.xmin as i16,
+                ymin: g.ymin as i16,
+                advance: g.advance as i16,
+            },
+        ));
+    }
+    let fallback = glyphs
+        .iter()
+        .find(|(c, _)| *c == '?')
+        .map(|(_, g)| *g)
+        .unwrap_or_else(|| Glyph {
+            advance: (size as f32 * MONO_ADVANCE_EM).round().max(1.0) as i16,
+            ..Default::default()
+        });
+    PackedAtlas {
+        width,
+        height,
+        pixels,
+        glyphs,
+        fallback,
+        ascent: baseline_offset(font, size),
+    }
+}
+
+/// One GPU atlas for a (face, size) pair.
+struct Atlas {
+    texture: Texture2D,
+    glyphs: HashMap<char, Glyph>,
+    fallback: Glyph,
+    ascent: i32,
+}
+
+impl Atlas {
+    fn build(font: &FdFont, size: u16, charset: &[char]) -> Atlas {
+        let packed = build_packed_atlas(font, size, charset);
+        let texture = Texture2D::from_rgba8(packed.width, packed.height, &packed.pixels);
+        texture.set_filter(FilterMode::Nearest);
+        let mut glyphs = HashMap::with_capacity(packed.glyphs.len());
+        for (ch, g) in packed.glyphs {
+            glyphs.insert(ch, g);
+        }
+        Atlas {
+            texture,
+            glyphs,
+            fallback: packed.fallback,
+            ascent: packed.ascent,
+        }
+    }
+
+    fn glyph(&self, ch: char) -> Glyph {
+        let ch = match ch {
+            '\n' | '\r' | '\t' => ' ',
+            c => c,
+        };
+        self.glyphs.get(&ch).copied().unwrap_or(self.fallback)
+    }
+
+    fn measure(&self, s: &str) -> f32 {
+        let mut w = 0i32;
+        for ch in s.chars() {
+            w += self.glyph(ch).advance as i32;
+        }
+        w as f32
+    }
+}
+
+/// Embedded fonts (Regular + Bold atlases for every integer size
+/// `MIN_FONT_SIZE..=MAX_FONT_SIZE`) built once at startup.
 pub struct Fonts {
-    heading: Font,
-    label: Font,
-    label_bold: Font,
-    body: Font,
+    atlases: HashMap<(FontFace, u16), Atlas>,
 }
 
 impl Fonts {
     pub fn load() -> Fonts {
-        let heading = load_ttf_font_from_bytes(FONT_PRESS_START).expect("Press Start 2P font");
-        let label = load_ttf_font_from_bytes(FONT_SILKSCREEN).expect("Silkscreen font");
-        let label_bold = load_ttf_font_from_bytes(FONT_SILKSCREEN_BOLD).expect("Silkscreen Bold");
-        let body = match load_ttf_font_from_bytes(FONT_PIXELIFY) {
-            Ok(f) => f,
-            Err(err) => {
-                log::warn!("PixelifySans failed to load ({err:?}); using Silkscreen for body");
-                load_ttf_font_from_bytes(FONT_SILKSCREEN).expect("Silkscreen fallback font")
-            }
-        };
-        Fonts {
-            heading,
-            label,
-            label_bold,
-            body,
+        let regular = FdFont::from_bytes(FONT_REGULAR_TTF, FontSettings::default())
+            .expect("JetBrainsMono Nerd Font Mono Regular");
+        let bold = FdFont::from_bytes(FONT_BOLD_TTF, FontSettings::default())
+            .expect("JetBrainsMono Nerd Font Mono Bold");
+        let charset = pixel_charset();
+        let mut atlases = HashMap::new();
+        for size in MIN_FONT_SIZE..=MAX_FONT_SIZE {
+            atlases.insert(
+                (FontFace::Regular, size),
+                Atlas::build(&regular, size, &charset),
+            );
+            atlases.insert((FontFace::Bold, size), Atlas::build(&bold, size, &charset));
         }
+        log::info!(
+            "built {} 1-bit pixel font atlases (sizes {}..={})",
+            atlases.len(),
+            MIN_FONT_SIZE,
+            MAX_FONT_SIZE
+        );
+        Fonts { atlases }
     }
 
-    pub fn get(&self, kind: FontKind) -> &Font {
-        match kind {
-            FontKind::Heading => &self.heading,
-            FontKind::Label => &self.label,
-            FontKind::LabelBold => &self.label_bold,
-            FontKind::Body => &self.body,
-        }
+    fn atlas(&self, kind: FontKind, size: u16) -> &Atlas {
+        let size = raster_size(kind.face(), size);
+        let key = (kind.face(), size);
+        self.atlases
+            .get(&key)
+            .or_else(|| self.atlases.values().next())
+            .expect("at least one font atlas")
+    }
+
+    pub fn text_width(&self, kind: FontKind, size: u16, s: &str) -> f32 {
+        self.atlas(kind, size).measure(s)
     }
 }
 
@@ -158,12 +495,6 @@ pub struct Ui<'a> {
     pub wheel_consumed: bool,
 }
 
-/// Minimum advance of a space in [`FontKind::Body`], in ems. Pixelify Sans has
-/// an unusually tight 0.2 em space which makes running words look collapsed
-/// (especially in the source editor and Help window), so the UI enforces a
-/// slightly wider minimum space for that font.
-const BODY_MIN_SPACE_EM: f32 = 0.30;
-
 impl<'a> Ui<'a> {
     pub fn new(
         input: &'a InputFrame,
@@ -187,96 +518,49 @@ impl<'a> Ui<'a> {
 
     // -- text ---------------------------------------------------------------
 
-    pub fn font(&self, kind: FontKind) -> &Font {
-        self.fonts.get(kind)
-    }
-
-    /// Raw font advance sum for `s` (no space compensation).
-    fn raw_text_width(&self, kind: FontKind, size: u16, s: &str) -> f32 {
-        if s.is_empty() {
-            return 0.0;
-        }
-        measure_text(s, Some(self.font(kind)), size, 1.0).width
-    }
-
-    /// Minimum space advance for `kind`/`size`, or `None` when the font's
-    /// natural space is already wide enough.
-    fn space_min(&self, kind: FontKind, size: u16) -> Option<f32> {
-        if kind != FontKind::Body {
-            return None;
-        }
-        let native = self.raw_text_width(kind, size, " ");
-        let min = size as f32 * BODY_MIN_SPACE_EM;
-        if min > native + 0.01 {
-            Some(min)
-        } else {
-            None
-        }
-    }
-
-    /// Draw text with the top-left corner at `(x, y)`. Returns the width.
+    /// Draw text with the top-left corner at `(x, y)` using 1-bit glyph
+    /// quads. Returns the integer pixel advance width.
     pub fn text(&self, kind: FontKind, size: u16, color: Color, x: f32, y: f32, s: &str) -> f32 {
         if s.is_empty() {
             return 0.0;
         }
-        let font = self.font(kind);
-        let dim = measure_text(s, Some(font), size, 1.0);
-        let baseline = (y + dim.offset_y).round();
-        if let Some(min_space) = self.space_min(kind, size) {
-            if s.contains(' ') {
-                // Draw word-by-word so spaces use the compensated advance.
-                let native = self.raw_text_width(kind, size, " ");
-                let mut cx = x;
-                for part in s.split(' ') {
-                    if !part.is_empty() {
-                        draw_text_ex(
-                            part,
-                            cx.round(),
-                            baseline,
-                            TextParams {
-                                font: Some(font),
-                                font_size: size,
-                                font_scale: 1.0,
-                                color,
-                                ..Default::default()
-                            },
-                        );
-                        cx += self.raw_text_width(kind, size, part);
-                    }
-                    cx += min_space;
-                }
-                let spaces = s.bytes().filter(|&b| b == b' ').count() as f32;
-                return dim.width + spaces * (min_space - native);
+        let atlas = self.fonts.atlas(kind, size);
+        let start = x.round() as i32;
+        let mut pen = start;
+        let base = y.round() as i32 + atlas.ascent;
+        for ch in s.chars() {
+            let g = atlas.glyph(ch);
+            if g.w > 0 && g.h > 0 {
+                let gx = (pen + g.xmin as i32) as f32;
+                let gy = (base - g.ymin as i32 - g.h as i32) as f32;
+                draw_texture_ex(
+                    &atlas.texture,
+                    gx,
+                    gy,
+                    color,
+                    DrawTextureParams {
+                        source: Some(Rect::new(
+                            g.tex_x as f32,
+                            g.tex_y as f32,
+                            g.w as f32,
+                            g.h as f32,
+                        )),
+                        dest_size: Some(Vec2::new(g.w as f32, g.h as f32)),
+                        ..Default::default()
+                    },
+                );
             }
+            pen += g.advance as i32;
         }
-        draw_text_ex(
-            s,
-            x.round(),
-            baseline,
-            TextParams {
-                font: Some(font),
-                font_size: size,
-                font_scale: 1.0,
-                color,
-                ..Default::default()
-            },
-        );
-        dim.width
+        (pen - start) as f32
     }
 
+    /// Integer pixel advance sum for `s` (matches `text` exactly).
     pub fn text_width(&self, kind: FontKind, size: u16, s: &str) -> f32 {
         if s.is_empty() {
             return 0.0;
         }
-        let raw = self.raw_text_width(kind, size, s);
-        if let Some(min_space) = self.space_min(kind, size) {
-            let spaces = s.bytes().filter(|&b| b == b' ').count() as f32;
-            if spaces > 0.0 {
-                let native = self.raw_text_width(kind, size, " ");
-                return raw + spaces * (min_space - native);
-            }
-        }
-        raw
+        self.fonts.text_width(kind, size, s)
     }
 
     /// Vertically centered single-line text inside `rect` (left aligned).
@@ -879,30 +1163,37 @@ impl<'a> Ui<'a> {
             with_alpha(C_LAVENDER, if hovered { 0.35 } else { 0.16 }),
         );
 
-        let icon_y = r.y + 8.0 + off; // icon already shifted via r
+        // Icon sits in the upper half; the 1–2 label lines are fitted and
+        // centred as a block in the space between the icon and the bottom
+        // border so nothing can spill outside the octagon.
         self.icon_center(
             icon,
             r.x + r.w * 0.5,
-            icon_y + 8.0,
+            r.y + 17.0,
             17.0,
             if hovered { C_GOLD_BRIGHT } else { C_LAVENDER },
         );
         let text_color = if hovered { C_GOLD_BRIGHT } else { C_TEXT };
-        let lh = 10.0;
-        let total = lines.len() as f32 * lh;
-        let mut ty = r.y + 28.0 + ((26.0 - total) * 0.5) + 1.0;
-        for line in lines {
-            let (sz, shown) = self.fit_label(FontKind::LabelBold, 8, 7, line, r.w - 6.0);
-            let tw = self.text_width(FontKind::LabelBold, sz, &shown);
+        let fitted: Vec<(u16, String)> = lines
+            .iter()
+            .map(|line| self.fit_label(FontKind::LabelBold, 10, 8, line, r.w - 16.0))
+            .collect();
+        let total = fitted.iter().map(|(sz, _)| *sz as f32).sum::<f32>()
+            + fitted.len().saturating_sub(1) as f32;
+        let area_top = r.y + 27.0;
+        let area_bottom = r.y + r.h - 6.0;
+        let mut ty = area_top + ((area_bottom - area_top) - total) * 0.5;
+        for (sz, shown) in &fitted {
+            let tw = self.text_width(FontKind::LabelBold, *sz, shown);
             self.text(
                 FontKind::LabelBold,
-                sz,
+                *sz,
                 text_color,
                 r.x + (r.w - tw) * 0.5,
-                ty,
-                &shown,
+                ty.round(),
+                shown,
             );
-            ty += lh;
+            ty += *sz as f32 + 1.0;
         }
         clicked
     }
@@ -1432,37 +1723,33 @@ pub struct EditLine {
     pub end: usize,
 }
 
-/// Break the text into wrapped visual lines (byte ranges, excluding newlines).
-pub fn layout_edit_lines(
-    ui: &Ui,
-    edit: &TextEdit,
-    style: &FieldStyle,
+/// Break `text` into wrapped visual lines using `measure` for pixel widths.
+/// Pure core of [`layout_edit_lines`] (GPU-free, unit-testable). Ranges are
+/// byte offsets excluding newlines; no empty lines are emitted for non-empty
+/// logical lines, and single characters are always allowed even when wider
+/// than `wrap_w`.
+pub(crate) fn wrap_edit_lines_with(
+    text: &str,
+    multiline: bool,
     wrap_w: f32,
+    measure: &dyn Fn(&str) -> f32,
 ) -> Vec<EditLine> {
-    if !edit.multiline {
+    if !multiline {
         return vec![EditLine {
             start: 0,
-            end: edit.text.len(),
+            end: text.len(),
         }];
     }
     let mut lines = Vec::new();
-    let graph_w = |s: &str| -> f32 {
-        if edit.mask {
-            let n = s.chars().count() as f32;
-            n * ui.text_width(style.font, style.size, "M")
-        } else {
-            ui.text_width(style.font, style.size, s)
-        }
-    };
     let mut line_start = 0usize;
-    for logical in edit.text.split('\n') {
+    for logical in text.split('\n') {
         let line_end = line_start + logical.len();
         let mut chunk_start = line_start;
         let mut chunk = String::new();
         for (off, ch) in logical.char_indices() {
             let mut test = chunk.clone();
             test.push(ch);
-            if graph_w(&test) > wrap_w && !chunk.is_empty() {
+            if measure(&test) > wrap_w && !chunk.is_empty() {
                 let abs = line_start + off;
                 // Prefer breaking after the last space so words stay intact.
                 let mut keep = 0usize;
@@ -1471,13 +1758,24 @@ pub fn layout_edit_lines(
                         keep = sp + 1;
                     }
                 }
-                let break_abs = abs - (chunk.len() - keep);
-                lines.push(EditLine {
-                    start: chunk_start,
-                    end: break_abs,
-                });
-                chunk = chunk[keep..].to_string();
-                chunk_start = break_abs;
+                if keep == 0 {
+                    // No usable word boundary: break right before the current
+                    // character and start a fresh chunk at `abs`.
+                    lines.push(EditLine {
+                        start: chunk_start,
+                        end: abs,
+                    });
+                    chunk.clear();
+                    chunk_start = abs;
+                } else {
+                    let break_abs = chunk_start + keep;
+                    lines.push(EditLine {
+                        start: chunk_start,
+                        end: break_abs,
+                    });
+                    chunk = chunk[keep..].to_string();
+                    chunk_start = break_abs;
+                }
             }
             chunk.push(ch);
         }
@@ -1491,6 +1789,29 @@ pub fn layout_edit_lines(
         lines.push(EditLine { start: 0, end: 0 });
     }
     lines
+}
+
+/// Width of one edit slice: masked fields reserve one `M` advance per
+/// character, plain fields use the real text width.
+fn edit_graph_width(mask: bool, s: &str, text_w: &dyn Fn(&str) -> f32) -> f32 {
+    if mask {
+        let n = s.chars().count() as f32;
+        n * text_w("M")
+    } else {
+        text_w(s)
+    }
+}
+
+/// Break the text into wrapped visual lines (byte ranges, excluding newlines).
+pub fn layout_edit_lines(
+    ui: &Ui,
+    edit: &TextEdit,
+    style: &FieldStyle,
+    wrap_w: f32,
+) -> Vec<EditLine> {
+    let text_w = |s: &str| ui.text_width(style.font, style.size, s);
+    let measure = |s: &str| edit_graph_width(edit.mask, s, &text_w);
+    wrap_edit_lines_with(&edit.text, edit.multiline, wrap_w, &measure)
 }
 
 /// Display string for an edit (masks characters with bullets when masked).
@@ -1653,6 +1974,23 @@ pub fn text_field(
         scroll = scroll.clamp(0.0, (total_w - inner_w).max(0.0));
         edit.scroll = scroll;
         let ty = inner_y + ((inner_h - style.size as f32) * 0.5).floor().max(0.0);
+        // Selection highlight (block behind the selected range; masked
+        // fields simply highlight the bullet cells).
+        if let Some(sel) = edit.selection() {
+            draw_selection_block(
+                ui,
+                edit,
+                style,
+                0,
+                edit.text.len(),
+                sel,
+                inner_x,
+                inner_w,
+                rect.y + 4.0,
+                rect.h - 8.0,
+                -scroll,
+            );
+        }
         // Draw only the fully visible part of the string.
         for (idx, ch) in edit.text.char_indices() {
             let next = idx + ch.len_utf8();
@@ -1702,6 +2040,21 @@ pub fn text_field(
             if ly < inner_y - 0.5 || ly + style.line_h > inner_y + inner_h + 0.5 {
                 continue;
             }
+            if let Some(sel) = edit.selection() {
+                draw_selection_block(
+                    ui,
+                    edit,
+                    style,
+                    line.start,
+                    line.end,
+                    sel,
+                    inner_x,
+                    inner_w,
+                    ly + 1.0,
+                    style.line_h - 2.0,
+                    0.0,
+                );
+            }
             let s = display_slice(edit, line.start, line.end);
             ui.text(style.font, style.size, style.text, inner_x, ly + 1.0, &s);
         }
@@ -1746,8 +2099,51 @@ pub fn text_field(
     out
 }
 
+/// Background colour of a text selection block.
+const SELECTION_BG: Color = Color::from_hex(0x46307f);
+
+/// Draw the selection block for the part of `sel` that falls inside the
+/// visual line `[line_start, line_end)`. `x_shift` accounts for horizontal
+/// scrolling in single-line fields; the block is clipped to the inner width.
+#[allow(clippy::too_many_arguments)]
+fn draw_selection_block(
+    ui: &Ui,
+    edit: &TextEdit,
+    style: &FieldStyle,
+    line_start: usize,
+    line_end: usize,
+    sel: (usize, usize),
+    inner_x: f32,
+    inner_w: f32,
+    line_y: f32,
+    line_h: f32,
+    x_shift: f32,
+) {
+    let a = sel.0.max(line_start).min(line_end);
+    let b = sel.1.min(line_end).max(a);
+    if b <= a || !edit.text.is_char_boundary(a) || !edit.text.is_char_boundary(b) {
+        return;
+    }
+    let x0 = display_prefix_width(ui, edit, line_start, a, style) + x_shift;
+    let x1 = display_prefix_width(ui, edit, line_start, b, style) + x_shift;
+    let cx0 = x0.max(0.0);
+    let cx1 = x1.min(inner_w);
+    if cx1 <= cx0 {
+        return;
+    }
+    draw_rectangle(
+        (inner_x + cx0).round(),
+        line_y.round(),
+        (cx1 - cx0).round().max(1.0),
+        line_h.round().max(1.0),
+        SELECTION_BG,
+    );
+}
+
 /// Place the caret at the position closest to the mouse click.
 fn place_caret(ui: &Ui, edit: &mut TextEdit, style: &FieldStyle, rect: Rect, mouse: Vec2) {
+    // A plain click always collapses any active selection.
+    edit.clear_selection();
     let inner_x = rect.x + 2.0 + style.pad;
     let inner_w = rect.w - 4.0 - style.pad * 2.0;
     let inner_y = rect.y + 2.0 + style.pad * 0.5;
@@ -1862,5 +2258,250 @@ mod tests {
         let dis = BtnStyle::Gold.palette(true, true, false);
         assert_eq!(dis.text, C_DIM);
         assert_eq!(dis.fill, C_PANEL_2);
+    }
+
+    #[test]
+    fn pixel_charset_covers_ui_symbols_and_fonts_have_them() {
+        let cs = pixel_charset();
+        for c in "AZaz09 !?—–·×…←→↑↓✓•▸◂°’“”éßå≈−∂π□роМмикий"
+            .chars()
+            .chain(' '..='~')
+        {
+            assert!(cs.contains(&c), "charset missing {c:?}");
+        }
+        for face in [FontFace::Regular, FontFace::Bold] {
+            let font = pure_font(face);
+            for c in "AZaz09 !?—–·×…←→↑↓✓•▸◂°’“”éßå≈−∂π□роМмикий".chars()
+            {
+                assert!(font.has_glyph(c), "{face:?} missing glyph for {c:?}");
+            }
+        }
+        // Every uppercase/lowercase ASCII maps to the same 1-bit atlas advance.
+        for size in MIN_FONT_SIZE..=MAX_FONT_SIZE {
+            let adv = measure_face(FontFace::Regular, size, "M");
+            assert!(adv >= 4.0, "size {size} advance {adv}");
+            assert_eq!(measure_face(FontFace::Regular, size, "abc"), adv * 3.0);
+            assert_eq!(measure_face(FontFace::Bold, size, "abc"), adv * 3.0);
+        }
+    }
+
+    #[test]
+    fn packed_atlas_is_strictly_on_off_and_integer_metrics() {
+        let font = pure_font(FontFace::Regular);
+        let packed = build_packed_atlas(font, 10, &pixel_charset());
+        assert!(packed.width > 0 && packed.height > 0);
+        assert_eq!(
+            packed.pixels.len(),
+            packed.width as usize * packed.height as usize * 4
+        );
+        assert!(
+            packed.pixels.chunks(4).all(|p| p[3] == 0 || p[3] == 255),
+            "1-bit alpha only"
+        );
+        assert!(packed
+            .pixels
+            .chunks(4)
+            .any(|p| p[3] == 255 && p[0] == 255 && p[1] == 255 && p[2] == 255));
+        let map: HashMap<char, Glyph> = packed.glyphs.iter().copied().collect();
+        let a = map[&'A'];
+        assert!(a.w > 0 && a.h > 0 && a.advance > 0);
+        assert!(a.tex_x as u32 + a.w as u32 <= packed.width as u32);
+        assert!(a.tex_y as u32 + a.h as u32 <= packed.height as u32);
+        assert!(packed.ascent > 0 && packed.ascent < 20);
+        // Space has an advance but no bitmap.
+        let sp = map[&' '];
+        assert_eq!(sp.w, 0);
+        assert!(sp.advance > 0);
+        // Unknown characters measure exactly like the '?' fallback.
+        assert_eq!(
+            measure_face(FontFace::Regular, 10, "😀"),
+            measure_face(FontFace::Regular, 10, "?")
+        );
+    }
+
+    #[test]
+    fn measure_face_uses_baked_charset_and_atlas_fallback() {
+        let charset = pixel_charset();
+        for face in [FontFace::Regular, FontFace::Bold] {
+            let font = pure_font(face);
+            // '€' is present in the TTF but outside pixel_charset(): it is not
+            // baked into the atlas and must measure exactly like the '?'
+            // fallback, matching Atlas::glyph.
+            assert!(font.has_glyph('€'), "{face:?} should have a euro glyph");
+            assert!(!charset.contains(&'€'));
+            assert!(!is_baked(font, baked_charset(), '€'));
+            assert!(is_baked(font, baked_charset(), 'A'));
+            for size in [8, 10, 13, 20] {
+                assert_eq!(
+                    measure_face(face, size, "€"),
+                    measure_face(face, size, "?"),
+                    "{face:?} size {size}"
+                );
+            }
+            // measure_face is the sum of the atlas' integer advances for a
+            // mix of baked, whitespace and unbaked glyphs.
+            let sample = "A—éя?€\t";
+            for size in [8, 10, 13, 20] {
+                let raster = raster_size(face, size);
+                let atlas = build_packed_atlas(font, raster, &charset);
+                let glyphs: HashMap<char, Glyph> = atlas.glyphs.iter().copied().collect();
+                let expected: i32 = sample
+                    .chars()
+                    .map(|ch| {
+                        let ch = match ch {
+                            '\n' | '\r' | '\t' => ' ',
+                            c => c,
+                        };
+                        glyphs
+                            .get(&ch)
+                            .map(|g| g.advance as i32)
+                            .unwrap_or(atlas.fallback.advance as i32)
+                    })
+                    .sum();
+                assert_eq!(
+                    measure_face(face, size, sample),
+                    expected as f32,
+                    "{face:?} size {size}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn long_unbroken_token_wraps_without_empty_lines() {
+        let measure = |s: &str| s.chars().count() as f32 * 10.0;
+        let text = "abcdefghijklmnopqrstuvwxyz";
+        let lines = wrap_edit_lines_with(text, true, 35.0, &measure);
+        assert_eq!(lines.len(), 9, "26 chars at 3 per 35px line");
+        assert_eq!(lines.first().unwrap().start, 0);
+        assert_eq!(lines.last().unwrap().end, text.len());
+        for (i, line) in lines.iter().enumerate() {
+            assert!(line.start < line.end, "empty line {line:?}");
+            assert!(measure(&text[line.start..line.end]) <= 35.0);
+            assert!(line.end - line.start <= 3);
+            if i > 0 {
+                assert_eq!(
+                    line.start,
+                    lines[i - 1].end,
+                    "ranges must be contiguous and non-overlapping"
+                );
+            }
+        }
+        // Single characters are always allowed, even wider than wrap_w.
+        let narrow = wrap_edit_lines_with("abcd", true, 15.0, &measure);
+        assert_eq!(
+            narrow,
+            vec![
+                EditLine { start: 0, end: 1 },
+                EditLine { start: 1, end: 2 },
+                EditLine { start: 2, end: 3 },
+                EditLine { start: 3, end: 4 },
+            ]
+        );
+    }
+
+    #[test]
+    fn word_boundary_wrap_keeps_words_intact() {
+        let measure = |s: &str| s.chars().count() as f32 * 10.0;
+        let text = "one two three";
+        let lines = wrap_edit_lines_with(text, true, 60.0, &measure);
+        let slices: Vec<&str> = lines.iter().map(|l| &text[l.start..l.end]).collect();
+        assert_eq!(slices, vec!["one ", "two ", "three"]);
+        for (i, line) in lines.iter().enumerate() {
+            assert!(line.start < line.end);
+            if i > 0 {
+                assert_eq!(line.start, lines[i - 1].end);
+            }
+        }
+        for word in text.split(' ') {
+            assert!(slices.iter().any(|l| l.trim() == word));
+        }
+    }
+
+    #[test]
+    fn edit_wrap_handles_newlines_empty_lines_and_single_line_fields() {
+        let measure = |s: &str| s.chars().count() as f32 * 10.0;
+        let lines = wrap_edit_lines_with("ab\n\ncd", true, 100.0, &measure);
+        assert_eq!(
+            lines,
+            vec![
+                EditLine { start: 0, end: 2 },
+                EditLine { start: 3, end: 3 },
+                EditLine { start: 4, end: 6 },
+            ]
+        );
+        assert_eq!(
+            wrap_edit_lines_with("", true, 100.0, &measure),
+            vec![EditLine { start: 0, end: 0 }]
+        );
+        assert_eq!(
+            wrap_edit_lines_with("a\n", true, 100.0, &measure),
+            vec![EditLine { start: 0, end: 1 }, EditLine { start: 2, end: 2 },]
+        );
+        let long = "a very long single line field";
+        assert_eq!(
+            wrap_edit_lines_with(long, false, 10.0, &measure),
+            vec![EditLine {
+                start: 0,
+                end: long.len()
+            }]
+        );
+    }
+
+    #[test]
+    fn masked_fields_measure_by_char_count() {
+        // Width of "M" is one 10px cell; plain text would measure UTF-8 bytes.
+        let text_w = |s: &str| s.len() as f32 * 10.0;
+        assert_eq!(edit_graph_width(true, "M", &text_w), 10.0);
+        let masked = "ééééé"; // 5 chars, 10 UTF-8 bytes
+        assert_eq!(edit_graph_width(true, masked, &text_w), 50.0);
+        assert_eq!(edit_graph_width(false, masked, &text_w), 100.0);
+        let measure = |s: &str| edit_graph_width(true, s, &text_w);
+        let lines = wrap_edit_lines_with(masked, true, 25.0, &measure);
+        assert_eq!(
+            lines,
+            vec![
+                EditLine { start: 0, end: 4 },
+                EditLine { start: 4, end: 8 },
+                EditLine { start: 8, end: 10 },
+            ]
+        );
+    }
+
+    #[test]
+    fn selection_display_masks_with_bullets_and_preserves_unicode() {
+        let mut e = TextEdit::masked().with_text("secret");
+        e.select_all();
+        assert_eq!(display_slice(&e, 0, e.text.len()), "******");
+        assert_eq!(display_slice(&e, 0, 3), "***");
+        let plain = TextEdit::single().with_text("héllo");
+        assert_eq!(display_slice(&plain, 0, plain.text.len()), "héllo");
+    }
+
+    #[test]
+    fn oct_button_labels_fit_inside_the_octagon() {
+        use crate::ui::radial::{RADIAL_BTN_H, RADIAL_BTN_W, RADIAL_ITEMS};
+        for item in RADIAL_ITEMS {
+            assert!(item.line_count >= 1 && item.line_count <= 2);
+            for line in &item.lines[..item.line_count] {
+                let w = measure_face(FontFace::Bold, 10, line);
+                assert!(
+                    w <= RADIAL_BTN_W - 16.0,
+                    "radial label {line:?} is {w}px wide"
+                );
+                assert!(
+                    measure_face(FontFace::Bold, 8, line) <= RADIAL_BTN_W - 16.0,
+                    "radial label {line:?} does not fit even at 8px"
+                );
+            }
+            // Icon (top 27px) + label block + bottom padding fit in the frame.
+            let block_h = item.line_count as f32 * 10.0 + (item.line_count - 1) as f32;
+            let area = RADIAL_BTN_H - 6.0 - 27.0;
+            assert!(
+                block_h <= area,
+                "{:?} label block {block_h} > {area}",
+                item.lines
+            );
+        }
     }
 }

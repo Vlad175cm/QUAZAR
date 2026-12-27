@@ -28,10 +28,10 @@ by `scripts/generate_notices.py`.
   original deterministic syntheses created by `scripts/generate_pixel_audio.py`
   (numpy + Python standard library). No third-party recordings or copyrighted
   music are bundled.
-* **Fonts** (`assets/fonts/`): Press Start 2P (© 2012 The Press Start 2P
-  Project Authors), Silkscreen (© 2001 The Silkscreen Project Authors) and
-  Pixelify Sans (© 2021 The Pixelify Sans Project Authors), all licensed under
-  the SIL Open Font License 1.1; license texts are bundled next to the fonts.
+* **Fonts** (`assets/fonts/`): JetBrainsMono Nerd Font Mono Regular/Bold —
+  JetBrains Mono (© 2020 The JetBrains Mono Project Authors), patched by
+  Nerd Fonts (MIT), licensed under the SIL Open Font License 1.1; the license
+  text is bundled as `JetBrainsMonoNerdFont-OFL.txt`.
 * **Renderer**: the application uses the MIT/Apache-2.0 licensed `macroquad`
   and `miniquad` crates; their transitive dependencies are listed below.
 

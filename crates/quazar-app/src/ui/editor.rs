@@ -87,10 +87,23 @@ pub struct EditorState {
     pub new_const_edit: TextEdit,
     pub new_const_open: bool,
     pub stage_edit: Option<(usize, TextEdit)>,
+    /// True for a newly created document: the next editor draw focuses the
+    /// title field and selects its default title.
+    pub focus_title_on_open: bool,
 }
 
 impl EditorState {
     pub fn new(doc: Document, now: f32) -> Self {
+        Self::new_with_focus(doc, now, false)
+    }
+
+    /// New document variant: focuses the title field and selects all text on
+    /// first draw so the first keystroke replaces the default title.
+    pub fn new_focused(doc: Document, now: f32) -> Self {
+        Self::new_with_focus(doc, now, true)
+    }
+
+    fn new_with_focus(doc: Document, now: f32, focus_title_on_open: bool) -> Self {
         let mut ed = EditorState {
             id: doc.id,
             draft: doc.clone(),
@@ -121,12 +134,81 @@ impl EditorState {
             new_const_edit: TextEdit::single(),
             new_const_open: false,
             stage_edit: None,
+            focus_title_on_open,
         };
         ed.title_edit.set_text(&ed.draft.title);
         ed.body_edit.set_text(&ed.draft.body);
         ed.tags_edit.set_text(&ed.draft.tags.join(", "));
         ed.sync_field_edits();
         ed
+    }
+
+    /// Consume the new-document flag. Returns true when the title field
+    /// should be focused this frame (after selecting the whole title).
+    pub fn take_pending_title_focus(&mut self) -> bool {
+        if !self.focus_title_on_open {
+            return false;
+        }
+        self.focus_title_on_open = false;
+        self.title_edit.select_all();
+        self.title_edit.blink = 0.0;
+        true
+    }
+
+    /// Normalize the title buffer when the title field is not being edited:
+    /// an empty/whitespace-only buffer becomes `doc_type.default_title()`
+    /// and surrounding whitespace is trimmed. Returns true when changed.
+    pub fn normalize_title_buffer(&mut self) -> bool {
+        let raw = self.title_edit.text.clone();
+        let trimmed = raw.trim();
+        let want = if trimmed.is_empty() {
+            self.draft.doc_type.default_title().to_string()
+        } else {
+            trimmed.to_string()
+        };
+        let mut changed = false;
+        if want != raw {
+            self.title_edit.set_text(&want);
+            changed = true;
+        }
+        if self.draft.title != want {
+            self.draft.title = want;
+            changed = true;
+        }
+        changed
+    }
+
+    /// Reconcile the editor after a successful core save.
+    ///
+    /// While the title field is actively being edited an empty title buffer
+    /// stays empty in the UI — the core persists `saved_title` (the type
+    /// default), but the field is not refilled, so typing a name works and
+    /// autosave never snaps the cleared field back. When the field is not
+    /// active, empty/whitespace titles are filled with `saved_title` and the
+    /// core's trimmed title is mirrored into the buffer. The snapshot always
+    /// mirrors the flushed draft and `dirty` is cleared, so no autosave loop
+    /// or stale-title overwrite can happen.
+    pub fn apply_save_sync(
+        &mut self,
+        saved_title: &str,
+        updated_at: chrono::DateTime<Utc>,
+        title_active: bool,
+    ) {
+        let draft_title = self.draft.title.clone();
+        if draft_title.trim().is_empty() {
+            if !title_active {
+                self.draft.title = saved_title.to_string();
+                self.title_edit.set_text(saved_title);
+            }
+        } else if !title_active && draft_title != saved_title {
+            self.draft.title = saved_title.to_string();
+            self.title_edit.set_text(saved_title);
+        }
+        self.draft.updated_at = updated_at;
+        self.snapshot = self.draft.clone();
+        self.dirty = false;
+        self.error = None;
+        self.saved_label = format!("Saved {}", Local::now().format("%H:%M:%S"));
     }
 
     /// Refresh structured-field text buffers from the draft.
@@ -303,6 +385,31 @@ enum EditorAction {
     ChangeType(DocType),
 }
 
+/// How following a `[[wikilink]]` should present its target document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WikilinkOpenMode {
+    /// The target is already open in the editor: only switch to source view.
+    SameDoc,
+    /// The target document already existed: open it without title autofocus.
+    Existing,
+    /// A new ghost document was created: open it with the title focused and
+    /// fully selected so typing replaces the default title.
+    NewGhost,
+}
+
+/// Pure decision for wikilink navigation: `existed` is whether the title
+/// resolved before `create_ghost_doc`, `same_doc` whether the resolved target
+/// is the document currently open in the editor.
+pub(crate) fn wikilink_open_mode(existed: bool, same_doc: bool) -> WikilinkOpenMode {
+    if same_doc {
+        WikilinkOpenMode::SameDoc
+    } else if existed {
+        WikilinkOpenMode::Existing
+    } else {
+        WikilinkOpenMode::NewGhost
+    }
+}
+
 /// Cursor for the Details tab: rows that are not fully visible inside the
 /// scroll viewport are skipped (clipped) rather than drawn over the frame.
 struct RowCur {
@@ -338,6 +445,22 @@ impl QuazarApp {
 
     /// Flush the editor draft to the core. Returns true on success.
     pub(crate) fn flush_editor(&mut self, manual: bool) -> bool {
+        if self.editor.is_none() {
+            return true;
+        }
+        // The title field is "active" only while it is focused. While active,
+        // an empty title buffer is kept empty in the UI (the core stores the
+        // type's default title); otherwise normalize empty/whitespace titles
+        // to the default before writing so blur/close/save persist it.
+        let title_active = self.focus == Some(FOCUS_TITLE);
+        if !title_active {
+            let now = self.now;
+            if let Some(edm) = self.editor.as_mut() {
+                if edm.normalize_title_buffer() {
+                    edm.mark_dirty(now);
+                }
+            }
+        }
         let Some(ed) = self.editor.as_ref() else {
             return true;
         };
@@ -358,16 +481,15 @@ impl QuazarApp {
                 let saved = self.universe.get(id).cloned();
                 if let Some(edm) = self.editor.as_mut() {
                     if let Some(saved) = &saved {
-                        edm.draft.updated_at = saved.updated_at;
-                        if edm.draft.title.trim().is_empty() {
-                            edm.draft.title = saved.title.clone();
-                            edm.title_edit.set_text(&saved.title);
-                        }
+                        let updated_at = saved.updated_at;
+                        let saved_title = saved.title.clone();
+                        edm.apply_save_sync(&saved_title, updated_at, title_active);
+                    } else {
+                        edm.snapshot = edm.draft.clone();
+                        edm.dirty = false;
+                        edm.error = None;
+                        edm.saved_label = format!("Saved {}", Local::now().format("%H:%M:%S"));
                     }
-                    edm.snapshot = edm.draft.clone();
-                    edm.dirty = false;
-                    edm.error = None;
-                    edm.saved_label = format!("Saved {}", Local::now().format("%H:%M:%S"));
                 }
                 self.touch_layout();
                 if manual {
@@ -394,6 +516,13 @@ impl QuazarApp {
     /// Journal/Plan), play the birth burst and open it in the editor.
     pub(crate) fn create_new_doc(&mut self, doc_type: DocType, ui: &mut Ui) {
         let today = self.today();
+        let daily = matches!(doc_type, DocType::Journal | DocType::Plan);
+        let existed = daily
+            && self
+                .universe
+                .docs
+                .iter()
+                .any(|d| d.daily_date == Some(today) && d.doc_type == doc_type);
         let res = (|| -> Result<Uuid, String> {
             match doc_type {
                 DocType::Journal | DocType::Plan => {
@@ -442,7 +571,11 @@ impl QuazarApp {
                     seed,
                 ));
                 self.play(Sfx::Create);
-                self.open_doc_flow(id, ui);
+                if existed {
+                    self.open_doc_flow(id, ui);
+                } else {
+                    self.open_new_doc_flow(id, ui);
+                }
             }
             Err(e) => {
                 self.toast(e, ToastKind::Error);
@@ -451,10 +584,42 @@ impl QuazarApp {
         }
     }
 
-    /// Open a document: flush the old draft, store the return pose, fly the
-    /// camera to the star and show the editor.
+    /// Force-normalize the title buffer (empty → type default, trimmed) before
+    /// closing or exiting, regardless of which field currently has focus.
+    pub(crate) fn normalize_editor_title(&mut self) {
+        let now = self.now;
+        if let Some(ed) = self.editor.as_mut() {
+            if ed.normalize_title_buffer() {
+                ed.mark_dirty(now);
+            }
+        }
+    }
+
+    /// Called once per frame after drawing: when the title field is not
+    /// focused (blur to another field/button/tab, overlay opened, ...),
+    /// fill an empty/whitespace title with the type default and trim it.
+    pub(crate) fn normalize_unfocused_title(&mut self) {
+        if self.focus == Some(FOCUS_TITLE) {
+            return;
+        }
+        self.normalize_editor_title();
+    }
+
+    /// Open an existing document: flush the old draft, store the return pose,
+    /// fly the camera to the star and show the editor.
     pub(crate) fn open_doc_flow(&mut self, id: Uuid, ui: &mut Ui) {
         let _ = ui;
+        self.open_doc_with_focus(id, false);
+    }
+
+    /// Open a newly created document: like `open_doc_flow` but the title
+    /// field is focused and its default title selected on first draw.
+    pub(crate) fn open_new_doc_flow(&mut self, id: Uuid, ui: &mut Ui) {
+        let _ = ui;
+        self.open_doc_with_focus(id, true);
+    }
+
+    fn open_doc_with_focus(&mut self, id: Uuid, focus_title: bool) {
         if self.editor.as_ref().is_some_and(|e| e.id == id) {
             return;
         }
@@ -481,7 +646,11 @@ impl QuazarApp {
         self.touch_layout();
         self.ensure_layout();
         let is_planet = doc.doc_type == DocType::Project;
-        self.editor = Some(EditorState::new(doc, self.now));
+        self.editor = Some(if focus_title {
+            EditorState::new_focused(doc, self.now)
+        } else {
+            EditorState::new(doc, self.now)
+        });
         if let Some(pos) = doc_pos(&self.layout, id) {
             let screen = if is_planet {
                 Vec2::new(176.0, 225.0)
@@ -505,6 +674,9 @@ impl QuazarApp {
                 .map(|id| id.to_string())
                 .unwrap_or_default()
         );
+        // Closing always normalizes an empty title to the type default so
+        // the saved file gets "Untitled ..." even while the field was focused.
+        self.normalize_editor_title();
         if !self.flush_editor(false) {
             self.toast("Save failed — close aborted", ToastKind::Error);
             self.play(Sfx::Error);
@@ -529,11 +701,25 @@ impl QuazarApp {
         let tab = ed.tab;
         let scroll = ed.scroll_details;
         let preview = ed.preview;
+        let title_active = self.focus == Some(FOCUS_TITLE);
+        let title_text = ed.title_edit.text.clone();
+        let title_cursor = ed.title_edit.cursor;
+        let title_anchor = ed.title_edit.selection_anchor;
         let mut new_ed = EditorState::new(saved, self.now);
         new_ed.tab = tab;
         new_ed.scroll_details = scroll;
         new_ed.details_height = ed.details_height;
         new_ed.preview = preview;
+        if title_active {
+            // Never clobber an actively edited title buffer (including an
+            // empty one) while reloading structured fields.
+            let len = title_text.len();
+            new_ed.title_edit.text = title_text;
+            new_ed.title_edit.cursor = title_cursor.min(len);
+            new_ed.title_edit.selection_anchor = title_anchor.map(|a| a.min(len));
+            new_ed.draft.title = new_ed.title_edit.text.clone();
+            new_ed.snapshot = new_ed.draft.clone();
+        }
         new_ed.saved_label = format!("Saved {}", Local::now().format("%H:%M:%S"));
         self.editor = Some(new_ed);
         self.touch_layout();
@@ -616,6 +802,38 @@ impl QuazarApp {
         }
     }
 
+    /// Follow a `[[wikilink]]`: flush the current draft, resolve/create the
+    /// target and open it. Pre-existing documents (including wikilinks to an
+    /// existing doc) open normally without title autofocus; only a freshly
+    /// created ghost opens with the title focused and selected. A link to the
+    /// open document switches to source view.
+    fn follow_wikilink(&mut self, title: &str) {
+        if !self.flush_editor(false) {
+            self.toast("Save failed — cannot follow link", ToastKind::Error);
+            return;
+        }
+        let existed = self.universe.resolve_by_title(title.trim()).is_some();
+        match self.universe.create_ghost_doc(title) {
+            Ok(target) => {
+                self.touch_layout();
+                let same_doc = self.editor.as_ref().is_some_and(|e| e.id == target);
+                match wikilink_open_mode(existed, same_doc) {
+                    WikilinkOpenMode::SameDoc => {
+                        if let Some(ed) = self.editor.as_mut() {
+                            ed.preview = false;
+                        }
+                    }
+                    WikilinkOpenMode::Existing => self.open_doc_with_focus(target, false),
+                    WikilinkOpenMode::NewGhost => self.open_doc_with_focus(target, true),
+                }
+            }
+            Err(e) => {
+                self.toast(format!("Cannot open link: {e}"), ToastKind::Error);
+                self.play(Sfx::Error);
+            }
+        }
+    }
+
     fn create_editor_action(&mut self, action: EditorAction, ui: &mut Ui) {
         match action {
             EditorAction::Save => {
@@ -649,28 +867,7 @@ impl QuazarApp {
                     }
                 }
             }
-            EditorAction::OpenWiki(title) => {
-                if !self.flush_editor(false) {
-                    self.toast("Save failed — cannot follow link", ToastKind::Error);
-                    return;
-                }
-                match self.universe.create_ghost_doc(&title) {
-                    Ok(target) => {
-                        self.touch_layout();
-                        if self.editor.as_ref().is_some_and(|e| e.id == target) {
-                            if let Some(ed) = self.editor.as_mut() {
-                                ed.preview = false;
-                            }
-                        } else {
-                            self.open_doc_flow(target, ui);
-                        }
-                    }
-                    Err(e) => {
-                        self.toast(format!("Cannot open link: {e}"), ToastKind::Error);
-                        self.play(Sfx::Error);
-                    }
-                }
-            }
+            EditorAction::OpenWiki(title) => self.follow_wikilink(&title),
             EditorAction::OpenDoc(id) => {
                 if self.flush_editor(false) {
                     self.open_doc_flow(id, ui);
@@ -900,8 +1097,20 @@ impl QuazarApp {
         let now = self.now;
         let mut action: Option<EditorAction> = None;
 
-        // Window frame + title bar.
-        let window_title = format!("{} — {}", ed.draft.doc_type.label(), ed.draft.title);
+        // A brand-new document focuses the title field and selects its
+        // default title so the first keystroke replaces it.
+        if ed.take_pending_title_focus() {
+            self.focus = Some(FOCUS_TITLE);
+        }
+
+        // Window frame + title bar (an in-progress empty title shows the
+        // type default in the bar while the field itself stays empty).
+        let shown_title = if ed.draft.title.trim().is_empty() {
+            ed.draft.doc_type.default_title()
+        } else {
+            ed.draft.title.as_str()
+        };
+        let window_title = format!("{} — {}", ed.draft.doc_type.label(), shown_title);
         if ui.window_frame(rect, doc_icon(ed.draft.doc_type), &window_title) {
             self.editor = Some(ed);
             self.close_editor_flow(ui);
@@ -1100,7 +1309,7 @@ impl QuazarApp {
                         &mut self.focus,
                         FOCUS_BODY,
                         content,
-                        "Write Markdown here...  [[Wikilinks]] are welcome.",
+                        "Write Markdown or [[Wikilinks]]...",
                         &style,
                         true,
                     );
@@ -2405,7 +2614,9 @@ pub fn _type_anchors() -> (fn() -> chrono::DateTime<Utc>, fn() -> Uuid) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::test_app;
     use crate::format::date_to_utc_midnight;
+    use quazar_core::Universe;
 
     fn sample_doc() -> Document {
         let mut d = Document::new(DocType::Note, "Sample note");
@@ -2533,5 +2744,184 @@ mod tests {
             assert!(names.insert(doc_icon(t)));
         }
         assert_eq!(DocType::ALL.len(), 11);
+    }
+
+    #[test]
+    fn empty_title_autosave_keeps_the_title_field_empty_while_editing() {
+        let doc = Document::new(DocType::Project, "Untitled project");
+        let mut ed = EditorState::new(doc, 0.0);
+        // User clears the title and autosave fires while the field is active.
+        ed.title_edit.clear();
+        ed.draft.title.clear();
+        ed.mark_dirty(1.0);
+        let saved_title = DocType::Project.default_title();
+        ed.apply_save_sync(saved_title, Utc::now(), true);
+        assert_eq!(ed.title_edit.text, "", "empty field must stay empty");
+        assert_eq!(ed.draft.title, "", "draft keeps the in-progress title");
+        assert!(!ed.dirty, "autosave completed; no loop");
+        assert_eq!(ed.snapshot.title, "");
+        assert_eq!(ed.snapshot, ed.draft);
+
+        // Typing a custom title later persists it normally.
+        assert!(ed.title_edit.insert_str("Mars Base"));
+        ed.draft.title = ed.title_edit.text.clone();
+        ed.mark_dirty(2.0);
+        ed.apply_save_sync("Mars Base", Utc::now(), true);
+        assert_eq!(ed.title_edit.text, "Mars Base");
+        assert_eq!(ed.draft.title, "Mars Base");
+        assert_eq!(ed.snapshot.title, "Mars Base");
+        assert!(!ed.dirty);
+    }
+
+    #[test]
+    fn blur_and_close_normalize_an_empty_title_to_the_default() {
+        let mut ed = EditorState::new(Document::new(DocType::Project, "x"), 0.0);
+        ed.title_edit.clear();
+        ed.draft.title.clear();
+        // Blur (not active): normalization fills the default + marks changed.
+        assert!(ed.normalize_title_buffer());
+        assert_eq!(ed.title_edit.text, "Untitled project");
+        assert_eq!(ed.draft.title, "Untitled project");
+        assert!(!ed.normalize_title_buffer(), "second call is a no-op");
+
+        // Whitespace-only title also normalizes; surrounding spaces trim.
+        ed.title_edit.set_text("   ");
+        ed.draft.title = "   ".to_string();
+        assert!(ed.normalize_title_buffer());
+        assert_eq!(ed.title_edit.text, "Untitled project");
+        assert_eq!(ed.draft.title, "Untitled project");
+
+        ed.title_edit.set_text("  My Planet  ");
+        ed.draft.title = "  My Planet  ".to_string();
+        assert!(ed.normalize_title_buffer());
+        assert_eq!(ed.title_edit.text, "My Planet");
+        assert_eq!(ed.draft.title, "My Planet");
+
+        // Post-save when NOT active mirrors the normalized default into the
+        // UI even if the draft was still empty (close/exit path).
+        let mut ed = EditorState::new(Document::new(DocType::Task, "Untitled task"), 0.0);
+        ed.title_edit.clear();
+        ed.draft.title.clear();
+        ed.apply_save_sync("Untitled task", Utc::now(), false);
+        assert_eq!(ed.title_edit.text, "Untitled task");
+        assert_eq!(ed.draft.title, "Untitled task");
+        assert_eq!(ed.snapshot.title, "Untitled task");
+        assert!(!ed.dirty);
+    }
+
+    #[test]
+    fn new_document_focus_flag_selects_all_title_once() {
+        let doc = Document::new(DocType::Project, "Untitled project");
+        let mut ed = EditorState::new_focused(doc.clone(), 0.0);
+        assert!(ed.focus_title_on_open);
+        assert!(ed.take_pending_title_focus(), "flag triggers focus");
+        assert!(!ed.focus_title_on_open, "flag is consumed");
+        assert_eq!(
+            ed.title_edit.selection(),
+            Some((0, "Untitled project".len())),
+            "whole default title is selected"
+        );
+        // First typed character replaces the default.
+        assert!(ed.title_edit.insert_char('M'));
+        assert_eq!(ed.title_edit.text, "M");
+
+        // Second call does nothing and existing docs never steal focus.
+        assert!(!ed.take_pending_title_focus());
+        let mut existing = EditorState::new(doc, 0.0);
+        assert!(!existing.take_pending_title_focus());
+        assert_eq!(existing.title_edit.selection(), None);
+    }
+
+    #[test]
+    fn apply_save_sync_trims_when_not_active_and_keeps_active_draft() {
+        let mut ed = EditorState::new(Document::new(DocType::Note, "Note"), 0.0);
+        ed.title_edit.set_text("Note ");
+        ed.draft.title = "Note ".to_string();
+        ed.mark_dirty(1.0);
+        // Active: keep user's in-progress buffer untouched.
+        ed.apply_save_sync("Note", Utc::now(), true);
+        assert_eq!(ed.title_edit.text, "Note ");
+        assert_eq!(ed.draft.title, "Note ");
+        assert_eq!(ed.snapshot.title, "Note ");
+        assert!(!ed.dirty);
+        // Inactive: mirror the core's trimmed title.
+        ed.apply_save_sync("Note", Utc::now(), false);
+        assert_eq!(ed.title_edit.text, "Note");
+        assert_eq!(ed.draft.title, "Note");
+    }
+
+    #[test]
+    fn wikilink_open_mode_prefers_same_then_existing_then_new() {
+        assert_eq!(wikilink_open_mode(true, true), WikilinkOpenMode::SameDoc);
+        assert_eq!(wikilink_open_mode(false, true), WikilinkOpenMode::SameDoc);
+        assert_eq!(wikilink_open_mode(true, false), WikilinkOpenMode::Existing);
+        assert_eq!(wikilink_open_mode(false, false), WikilinkOpenMode::NewGhost);
+
+        // Real Universe resolution: existing titles resolve before
+        // create_ghost_doc creates anything; unknown titles do not.
+        let tmp = tempfile::tempdir().unwrap();
+        let mut universe = Universe::create(&tmp.path().join("u"), "Test", "gargantua").unwrap();
+        let existing = universe.create_doc(DocType::Note, "Existing note").unwrap();
+        let existed = universe.resolve_by_title("Existing note").is_some();
+        assert!(existed);
+        let target = universe.create_ghost_doc("Existing note").unwrap();
+        assert_eq!(target, existing, "existing title is reused, no duplicate");
+        assert_eq!(
+            wikilink_open_mode(existed, false),
+            WikilinkOpenMode::Existing
+        );
+        assert_eq!(universe.docs.len(), 1);
+
+        let existed = universe.resolve_by_title("Brand new").is_some();
+        assert!(!existed);
+        let target = universe.create_ghost_doc("Brand new").unwrap();
+        assert_ne!(target, existing);
+        assert_eq!(
+            wikilink_open_mode(existed, false),
+            WikilinkOpenMode::NewGhost
+        );
+        assert_eq!(universe.docs.len(), 2);
+    }
+
+    #[test]
+    fn following_wikilink_to_existing_doc_does_not_autofocus_title() {
+        let (mut app, _tmp) = test_app();
+        let source = app.universe.create_doc(DocType::Note, "Source").unwrap();
+        let existing = app
+            .universe
+            .create_doc(DocType::Note, "Existing note")
+            .unwrap();
+        let doc = app.universe.get(source).cloned().unwrap();
+        app.editor = Some(EditorState::new(doc, 0.0));
+
+        app.follow_wikilink("Existing note");
+
+        let ed = app.editor.as_ref().unwrap();
+        assert_eq!(ed.id, existing);
+        assert!(
+            !ed.focus_title_on_open,
+            "existing target must not autofocus its title"
+        );
+        assert_eq!(ed.title_edit.selection(), None);
+        assert_eq!(app.universe.docs.len(), 2, "no ghost document created");
+
+        // A wikilink that creates a new ghost opens with title focus/select
+        // on the first draw.
+        app.follow_wikilink("Brand new");
+        let ed = app.editor.as_mut().unwrap();
+        assert_ne!(ed.id, source);
+        assert_ne!(ed.id, existing);
+        assert!(ed.focus_title_on_open);
+        assert_eq!(ed.title_edit.text, "Brand new");
+        assert_eq!(ed.title_edit.selection(), None, "not selected until drawn");
+        assert!(ed.take_pending_title_focus());
+        assert_eq!(ed.title_edit.selection(), Some((0, "Brand new".len())));
+        assert_eq!(app.universe.docs.len(), 3);
+
+        // Linking back to the currently open doc switches to source view.
+        app.editor.as_mut().unwrap().preview = true;
+        app.follow_wikilink("Brand new");
+        assert!(!app.editor.as_ref().unwrap().preview);
+        assert_eq!(app.universe.docs.len(), 3);
     }
 }

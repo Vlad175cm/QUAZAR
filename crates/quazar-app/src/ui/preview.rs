@@ -426,8 +426,8 @@ impl<'a, 'b> Layout<'a, 'b> {
             }
             let w = self.ui.text_width(style.font, style.size, &text);
             // The gap between words follows the style's own space advance
-            // (Press Start 2P has 1 em spaces; body text is clamped inside
-            // `Ui::text_width`), so headings and inline code do not collapse.
+            // from the 1-bit atlas (`Ui::text_width` sums integer advances),
+            // so headings and inline code do not collapse.
             let space_w = self.ui.text_width(style.font, style.size, " ").max(3.0);
             let space = if cur.is_empty() { 0.0 } else { space_w };
             if !cur.is_empty() && cur_x + space + w > max_w {

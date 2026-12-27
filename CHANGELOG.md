@@ -2,6 +2,30 @@
 
 All notable changes to QUAZAR are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] — 2026-12-27 — Crisp fonts, title fix, HUD & hotkeys
+
+### Fixed
+
+- **New-project title no longer snaps back to “Untitled project”.** Root cause: after autosave, the editor wrote the core-normalized default title back into the still-focused, emptied title field 0.5 s after the last Backspace. Now an empty title stays empty while the field is focused (the vault still stores the default title in the meantime); leaving the field or closing with it empty settles the field/draft to `DocType::default_title()` and saves it. Typing after an empty autosave starts from an empty field and saves the custom title normally.
+- **New documents auto-focus and select the title.** Newly created documents open with the title field focused and its default title fully selected, so the first typed character replaces “Untitled project”: New Note submenu (Note/Journal/Plan/Task/Event/Diary/Knowledge/List), Projects → New Project, Missions → New Mission, Day → + Event, Open journal/plan for a newly created daily doc, and a wikilink that creates a new ghost doc. Existing documents — including wikilink targets that already exist — open normally without title autofocus.
+- **Real text selection in every field.** `TextEdit` now supports `Ctrl+A` select-all, `Shift`+arrows/Home/End selection extension, typing/Backspace/Delete replacing the selection, click-to-place-caret clearing the selection, Unicode-safe ranges, and a pixel selection highlight (masked fields included).
+- **Radial “New Note” caption overflow.** The two-line label no longer spills below the octagon border; icon + 1–2 line label are centered and padded inside every radial button, with auto-fitting labels.
+- **Markdown preview wrapping** after the font change (list items, tables, headings and inline runs wrap cleanly without stray gaps).
+- **Inline markup inside tight list items** (wikilinks, emphasis, strikethrough, images) is now parsed as inline runs instead of being split into plain paragraphs, so links in lists stay on one line and keep their gold styling.
+
+### Changed
+
+- **All UI text now uses JetBrainsMono Nerd Font Mono Regular/Bold** (embedded, SIL OFL 1.1; Press Start 2P, Silkscreen and Pixelify Sans removed) rendered by a new **1-bit pixel text renderer**: `fontdue` rasterizes glyphs at integer pixel sizes, coverage is thresholded to strictly on/off pixels and packed into nearest-filtered atlases. Text is dramatically crisper than the previous anti-aliased TTF rendering at 720×450.
+- **`Alt+H` toggles the whole HUD** (logo, QUAZAR title/subtitle, clock/date, key hints, planet emblem) for distraction-free space views; windows, radial menu, tooltips, toasts and F3 diagnostics remain. The state is runtime-only and not persisted.
+- **`Ctrl+H` is now an alias of `F1`**: both toggle the Hotkeys/Controls panel from anywhere except the lock screen (the panel lists the new `Alt+H` / `Ctrl+H` keys and updated editor behavior).
+- **Settings → About** reduced to four minimal lines: name, `Version 0.3.0 — Pixel Edition`, `Rust + macroquad · 2D pixel renderer`, `Fully offline · local data only` — no paragraphs, paths, credits or shortcut lists.
+- Workspace version bumped to **0.3.0**; final screenshots refreshed in `docs/screenshots/` (including a new About tab screenshot).
+
+### Verified
+
+- Unit tests for TextEdit selection and title settling/autosave/typing/blur/close (including regression tests that fail on 0.2.0), key handling for `Alt+H` / `Ctrl+H`, font atlas rendering and 1-bit glyph output, radial button layout fit, minimal About content, tight-list inline Markdown; **221 workspace tests** (116 core + 105 pixel client), `cargo fmt --check` and Clippy `-D warnings` clean, release build 0.3.0.
+- Real-input e2e (ydotool uinput + XWarpPointer + screenshots): new project title focused with full selection → typing replaces it; clearing the title and waiting 1.3 s keeps the field empty while autosave writes the default; Esc with an empty title saves “Untitled project”; `Alt+H` hides/restores the HUD (hints and planet emblem included), `Ctrl+H` opens/closes the Hotkeys panel, and neither chord inserts `h` in a focused title; Settings → About verified by real click; 19 gallery screenshots recaptured from the release build.
+
 ## [0.2.0] — 2026-12-27 — Pixel Edition
 
 Complete visual and rendering redesign: the 3D/eframe/egui/wgpu client and all Sculta models were removed; the reviewed `quazar-core` vault engine is kept unchanged and a new 2D pixel client is built on macroquad 0.4.16 with a custom pixel UI toolkit.

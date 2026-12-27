@@ -57,6 +57,8 @@ pub const HELP_RECT: Rect = Rect {
     w: 420.0,
     h: 406.0,
 };
+/// Title shown in the Help window frame.
+pub const HELP_TITLE: &str = "Hotkeys — Controls";
 
 pub const PALETTES: [&str; 4] = ["gargantua", "quasar", "crimson", "monochrome"];
 
@@ -174,38 +176,51 @@ impl QuazarApp {
 
     /// Close the current overlay (flushing Day / clearing sensitive fields).
     pub(crate) fn close_overlay_flow(&mut self, ui: &mut Ui) {
+        let _ = ui;
+        let _ = self.close_overlay_state();
+    }
+
+    /// Ui-free overlay close used by [`Self::close_overlay_flow`] and the Help
+    /// toggle. Returns false when the close was aborted (Day flush failure).
+    pub(crate) fn close_overlay_state(&mut self) -> bool {
         match self.overlay {
-            Some(OverlayKind::Day) => {
-                self.close_day_flow(ui);
-                return;
-            }
+            Some(OverlayKind::Day) => return self.close_day(),
             Some(OverlayKind::Settings) => self.on_settings_close(),
             _ => {}
         }
         self.overlay = None;
         self.focus = None;
         self.play(Sfx::Whoosh);
+        true
     }
 
-    /// F1: toggle the Help window.
-    pub(crate) fn toggle_help(&mut self) {
+    /// F1 / Ctrl+H: toggle the Help window.
+    pub(crate) fn toggle_help(&mut self, ui: &mut Ui) {
+        let _ = ui;
+        self.toggle_help_state();
+    }
+
+    /// Ui-free implementation of the Help toggle (testable without a GPU).
+    /// When another overlay is open it is closed through the proper close
+    /// path first (Day flush, Settings password wipe); if that fails the
+    /// current overlay stays open and Help is not opened.
+    pub(crate) fn toggle_help_state(&mut self) {
         if self.overlay == Some(OverlayKind::Help) {
             self.overlay = None;
             self.focus = None;
-        } else if self.overlay.is_none() {
-            if self.editor.is_some() && !self.flush_editor(false) {
-                self.toast("Save failed — help not opened", ToastKind::Error);
-                return;
-            }
-            self.radial.close();
-            self.help_win.scroll = 0.0;
-            self.overlay = Some(OverlayKind::Help);
-            self.play(Sfx::Open);
-        } else {
-            self.help_win.scroll = 0.0;
-            self.overlay = Some(OverlayKind::Help);
-            self.play(Sfx::Open);
+            return;
         }
+        if self.overlay.is_some() && !self.close_overlay_state() {
+            return;
+        }
+        if self.editor.is_some() && !self.flush_editor(false) {
+            self.toast("Save failed — help not opened", ToastKind::Error);
+            return;
+        }
+        self.radial.close();
+        self.help_win.scroll = 0.0;
+        self.overlay = Some(OverlayKind::Help);
+        self.play(Sfx::Open);
     }
 
     pub(crate) fn draw_overlay(&mut self, ui: &mut Ui) {
@@ -689,7 +704,7 @@ impl QuazarApp {
                     self.touch_layout();
                     self.play(Sfx::Create);
                     self.overlay = None;
-                    self.open_doc_flow(id, ui);
+                    self.open_new_doc_flow(id, ui);
                     return;
                 }
                 Err(e) => self.toast(format!("Could not create mission: {e}"), ToastKind::Error),
@@ -867,7 +882,7 @@ impl QuazarApp {
                     self.touch_layout();
                     self.play(Sfx::Create);
                     self.overlay = None;
-                    self.open_doc_flow(id, ui);
+                    self.open_new_doc_flow(id, ui);
                     return;
                 }
                 Err(e) => self.toast(format!("Could not create project: {e}"), ToastKind::Error),
@@ -1227,7 +1242,7 @@ impl QuazarApp {
     pub(crate) fn draw_help_window(&mut self, ui: &mut Ui) {
         let rect = HELP_RECT;
         let mut close = false;
-        if ui.window_frame(rect, "help", "Help — Controls") {
+        if ui.window_frame(rect, "help", HELP_TITLE) {
             close = true;
         }
         let inner_x = rect.x + 12.0;
@@ -1361,7 +1376,15 @@ pub const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Home", "Fly back to the black hole"),
             ("Click star / planet", "Fly to it and open the editor"),
             ("Hover", "Pixel tooltip with title, type and preview"),
-            ("F1 / F3 / F11", "Help / diagnostics overlay / fullscreen"),
+            (
+                "F1 / Ctrl+H",
+                "Toggle this Hotkeys panel (from anywhere except the lock screen)",
+            ),
+            (
+                "Alt+H",
+                "Hide / show the HUD: logo, QUAZAR title, clock/date, key hints, planet emblem",
+            ),
+            ("F3 / F11", "Diagnostics overlay / fullscreen"),
         ],
     ),
     (
@@ -1398,6 +1421,15 @@ pub const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             (
                 "Typing title / body",
                 "Autosaves 0.5 s after the last change",
+            ),
+            (
+                "Title field",
+                "New docs start with the default title selected — the first key replaces it. A cleared title stays empty while you type; leaving the field or closing fills in the default (e.g. 'Untitled project').",
+            ),
+            ("Ctrl+A", "Select all text in the focused field"),
+            (
+                "Shift+arrows / Home/End",
+                "Extend the selection (typing, Backspace or Delete replaces it)",
             ),
             ("Ctrl+E", "Toggle Markdown source / preview"),
             ("Ctrl+S", "Save now"),
@@ -1514,6 +1546,8 @@ pub fn doc_is_open(d: &Document) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::test_app;
+    use crate::ui::calendar::DayState;
 
     #[test]
     fn four_palettes_are_offered() {
@@ -1533,11 +1567,33 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         for needle in [
-            "New Note", "Ctrl+E", "Ctrl+S", "Ctrl+L", "Enter", "wheel", "Temporal", "Unlock",
+            "New Note",
+            "Ctrl+A",
+            "Select all text in the focused field",
+            "Shift+arrows / Home/End",
+            "Extend the selection (typing, Backspace or Delete replaces it)",
+            "Ctrl+E",
+            "Ctrl+S",
+            "Ctrl+L",
+            "Enter",
+            "wheel",
+            "Temporal",
+            "Unlock",
+            "Alt+H",
+            "Ctrl+H",
+            "F1",
+            "HUD",
+            "Title field",
+            "Untitled project",
         ] {
             assert!(text.contains(needle), "help should mention {needle}");
         }
         assert!(HELP_SECTIONS.len() >= 6);
+    }
+
+    #[test]
+    fn help_window_title_matches_the_ui() {
+        assert_eq!(HELP_TITLE, "Hotkeys — Controls");
     }
 
     #[test]
@@ -1556,5 +1612,75 @@ mod tests {
         assert!(!doc_is_open(&d));
         let note = Document::new(DocType::Note, "N");
         assert!(!doc_is_open(&note));
+    }
+
+    #[test]
+    fn help_toggle_from_day_flushes_dirty_journal_and_drops_stale_day() {
+        let (mut app, _tmp) = test_app();
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
+        let mut day = DayState::load(&app.universe, date);
+        day.journal_edit.set_text("today was productive");
+        day.journal_dirty = true;
+        day.plan_edit.set_text("ship 0.3.0");
+        day.plan_dirty = true;
+        app.day = Some(day);
+        app.overlay = Some(OverlayKind::Day);
+
+        app.toggle_help_state();
+
+        assert_eq!(app.overlay, Some(OverlayKind::Help));
+        assert!(app.day.is_none(), "stale day state must be dropped");
+        let mut journal = None;
+        let mut plan = None;
+        for doc in &app.universe.docs {
+            if doc.daily_date == Some(date) {
+                match doc.doc_type {
+                    DocType::Journal => journal = Some(doc.body.clone()),
+                    DocType::Plan => plan = Some(doc.body.clone()),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(journal.as_deref(), Some("today was productive"));
+        assert_eq!(plan.as_deref(), Some("ship 0.3.0"));
+        // Reopening the day loads the flushed text, not the pre-Help snapshot.
+        let reloaded = DayState::load(&app.universe, date);
+        assert_eq!(reloaded.journal_edit.text, "today was productive");
+        assert_eq!(reloaded.plan_edit.text, "ship 0.3.0");
+    }
+
+    #[test]
+    fn help_toggle_from_settings_clears_sensitive_buffers() {
+        let (mut app, _tmp) = test_app();
+        app.overlay = Some(OverlayKind::Settings);
+        app.settings_win.cur_pw.set_text("old-secret");
+        app.settings_win.new_pw.set_text("new-secret");
+        app.settings_win.confirm_pw.set_text("new-secret");
+        app.settings_win.sec_error = Some("bad password".into());
+        app.settings_win.sec_msg = Some("password changed".into());
+
+        app.toggle_help_state();
+
+        assert_eq!(app.overlay, Some(OverlayKind::Help));
+        assert!(app.settings_win.cur_pw.text.is_empty());
+        assert!(app.settings_win.new_pw.text.is_empty());
+        assert!(app.settings_win.confirm_pw.text.is_empty());
+        assert!(app.settings_win.sec_error.is_none());
+        assert!(app.settings_win.sec_msg.is_none());
+    }
+
+    #[test]
+    fn help_toggle_twice_closes_and_resets_scroll() {
+        let (mut app, _tmp) = test_app();
+        assert_eq!(app.overlay, None);
+        app.help_win.scroll = 42.0;
+        app.toggle_help_state();
+        assert_eq!(app.overlay, Some(OverlayKind::Help));
+        assert_eq!(app.help_win.scroll, 0.0);
+
+        app.help_win.scroll = 17.0;
+        app.toggle_help_state();
+        assert_eq!(app.overlay, None);
+        assert!(app.focus.is_none());
     }
 }
