@@ -1,3 +1,8 @@
 target/
 *.log
 .DS_Store
+promo-video/
+docs/
+.env
+.env.*
+*.sqlite*

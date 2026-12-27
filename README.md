@@ -1,10 +1,12 @@
 # QUAZAR — Pixel Edition
 
+English | [Русский](README.ru.md)
+
 **Your personal universe — a pixel-art knowledge cosmos around a living black hole. Built entirely in Rust for Linux, offline by design.**
 
-QUAZAR turns notes, journals, tasks, calendars, projects and missions into a hand-crafted 2D pixel universe. A glowing pixel black hole sits at the centre; documents are stars, projects are planets, constellations gather related notes, events fly as comets, and dates form a Temporal Space that appears only when you open the calendar. The interface is drawn on a **720×450 logical pixel canvas scaled ×2 with nearest-neighbour pixels** — ornate dark-indigo windows with violet/gold pixel frames (Stardew Valley warmth + Dead Cells contrast) and octagonal buttons around the singularity, following the concept art in `~/Downloads`.
+QUAZAR turns notes, journals, tasks, calendars, projects and missions into a hand-crafted 2D pixel universe. A glowing pixel black hole sits at the centre; documents are stars, projects are planets, constellations gather related notes, events fly as comets, and dates form a Temporal Space that appears only when you open the calendar. The interface is drawn on a **720×450 logical pixel canvas scaled ×2 with nearest-neighbour pixels** — ornate dark-indigo windows with violet/gold pixel frames (Stardew Valley warmth + Dead Cells contrast) and octagonal buttons around the singularity.
 
-There are no permanent sidebars, dashboards or navigation bars. The black hole is the control centre; everything else appears when you ask for it. The interface and documentation are English-only.
+There are no permanent sidebars, dashboards or navigation bars. The black hole is the control centre; everything else appears when you ask for it. The interface is English-only; documentation is available in English and Russian.
 
 ---
 
@@ -81,23 +83,96 @@ Screenshots are captured from the release build at 1440×900 (720×450 logical p
 
 ## Quick start
 
-Requirements: Linux x86_64 with X11/XWayland (macroquad renders through X11; on this machine XWayland is available via `DISPLAY=:1`), OpenGL 3.3-capable drivers (Intel HD 6000 works), a recent stable Rust toolchain, and the usual audio libraries (ALSA/PipeWire).
+Requirements: Linux x86_64 with X11/XWayland (macroquad renders through X11; on Wayland desktops QUAZAR runs via XWayland), OpenGL 3.3-capable drivers (Intel HD 6000 works), ALSA/PipeWire audio, and — for source builds — a C toolchain, `pkg-config` and Rust 1.89 or newer. QUAZAR is primarily developed and tested on Arch Linux and Arch-based distributions.
 
 ```bash
-cd ~/QUAZAR
+git clone https://github.com/Vlad175cm/QUAZAR.git
+cd QUAZAR
+./install.sh
+quazar
+```
+
+`install.sh` is the recommended way to install QUAZAR:
+
+1. Checks build and runtime dependencies (Rust 1.89+, C compiler, `make`, `pkg-config`, ALSA and X11/OpenGL libraries). On Arch Linux / Arch-based systems it offers to install anything missing with `sudo pacman -S --needed --noconfirm base-devel rust pkgconf alsa-lib libx11 libxi libxcursor libxrandr libxinerama mesa` after confirmation (the prompt defaults to no — answer `y` to proceed, or pass `--yes`); on other distributions it prints the exact package list and exits so you can install them manually.
+2. Builds QUAZAR from source with `cargo build --release --locked` (the first build downloads crates from crates.io, so network access is required; the application itself is fully offline).
+3. Installs the binary to `~/.local/bin/quazar`, the `quazar.desktop` entry and 512/256/128 PNG icons via `make install`.
+4. Prints the installed version (`quazar --version`) and warns if `~/.local/bin` is not in your `PATH`.
+
+The build finishes before anything installed is touched, so a failed build leaves any previous installation intact.
+
+### Installer options
+
+| Option | Effect |
+|---|---|
+| `--yes`, `-y` | Install missing dependencies with pacman without asking (Arch Linux / Arch-based) |
+| `--no-deps` | Skip dependency checks and package installation (e.g. inside a prepared build environment) |
+| `--prefix DIR` | Install into `DIR` instead of `$HOME/.local` (must be writable by your user; also settable via the `PREFIX` environment variable) |
+| `--uninstall` | Remove the installed binary, desktop entry and icons from the prefix; user data is kept |
+| `--help`, `-h` | Show usage |
+
+---
+
+## Updating
+
+If you installed from a git clone, update with the update script:
+
+```bash
+cd QUAZAR
+./update.sh
+```
+
+`update.sh` works only inside a git clone that has an upstream branch (`origin/main`):
+
+- refuses to run with a dirty working tree (commit or remove local changes first; it never runs `git stash`, `git reset` or `git checkout`);
+- runs `git pull --ff-only`;
+- if nothing changed, QUAZAR is installed, its version matches the repository version and its recorded installed commit matches `HEAD`, prints `Already up to date (<version>)` and exits;
+- if nothing changed but QUAZAR is not installed, the installed version differs from the repository version, or the installed build is not from the current commit (for example after an interrupted update), prints a note and reinstalls via `./install.sh`;
+- otherwise shows the new commits, rebuilds and reinstalls via `./install.sh` (forwarding `--yes` and `--no-deps`), and prints the old → new version;
+- if `./install.sh` fails, prints recovery instructions: fix the error and run `./install.sh` manually, or re-run `./update.sh` (which retries until the installed build matches the current commit).
+
+`install.sh` records the last successfully installed commit in `$PREFIX/share/quazar/installed-commit` (removed by uninstall), so re-running `./update.sh` after a failed build or install reinstalls even if the version number did not change.
+
+It never touches your data in `~/.config/quazar` or `~/.local/share/quazar`, and a failed build leaves the previously installed binary intact. `update.sh` has no `--prefix` option: it honours the `PREFIX` environment variable (default `$HOME/.local`). If you installed with a custom prefix, pass the same prefix when updating — `PREFIX=DIR ./update.sh` (or `PREFIX=DIR ./install.sh` after `git pull`). Manual alternative:
+
+```bash
+git pull && ./install.sh
+```
+
+---
+
+## Uninstalling
+
+From the clone (use the same prefix you installed with):
+
+```bash
+make uninstall                          # or: ./install.sh --uninstall               (prefix ~/.local)
+PREFIX=DIR make uninstall               # or: ./install.sh --uninstall --prefix DIR  (custom prefix)
+```
+
+This removes the binary, desktop entry, icons and installed-commit marker from the prefix. Your data is kept — delete `~/.config/quazar` and `~/.local/share/quazar` manually if you want a clean slate.
+
+---
+
+## From source (manual install)
+
+Requirements are the same as above. Build and run without installing:
+
+```bash
 cargo build --release
 ./target/release/quazar                 # 1440×900 window (default), fills a 1440×900 screen
 ./target/release/quazar --fullscreen    # borderless fullscreen (F11 toggles at runtime)
 ./target/release/quazar --no-audio      # never open the audio device
 ```
 
-Install the binary, desktop entry and pixel icons into `~/.local`:
+Or install the binary, desktop entry and pixel icons into `~/.local` directly (this is what `./install.sh` calls):
 
 ```bash
-make install    # binary ~/.local/bin/quazar, desktop entry, 512/256/128 PNG icons
+make install                        # binary ~/.local/bin/quazar, desktop entry, 512/256/128 PNG icons
+sudo make install PREFIX=/usr/local # custom system-wide prefix (needs root)
 ```
 
-### Command-line options
+## Command-line options
 
 | Option | Purpose |
 |---|---|
@@ -161,8 +236,10 @@ More details: [`docs/DATA_FORMAT.md`](docs/DATA_FORMAT.md).
 ## Project layout
 
 ```text
-~/QUAZAR/
+QUAZAR/
 ├── Cargo.toml                     workspace: quazar-core + quazar-app
+├── install.sh, update.sh          installer and updater for git clones
+├── LICENSE                        MIT License
 ├── crates/
 │   ├── quazar-core/               headless file-first vault engine (kept from 0.1.0; 116 tests)
 │   │                              Markdown/YAML, SQLite FTS5, tasks/recurrence/DST, calendar,
@@ -197,10 +274,10 @@ More details: [`docs/DATA_FORMAT.md`](docs/DATA_FORMAT.md).
 │   ├── verify_pixel_assets.py     606 asset checks
 │   ├── build_assets.sh            regenerate + verify all assets
 │   └── generate_notices.py        refresh THIRD_PARTY_NOTICES.md
-├── docs/                          plan, pixel-redesign plan, architecture, data format, shortcuts,
-│                                  screenshots
+├── docs/                          architecture, data format, shortcuts, plans, screenshots
+├── .github/workflows/ci.yml       GitHub Actions CI: fmt, clippy, tests
 ├── Makefile, quazar.desktop       install / uninstall + desktop entry
-└── README.md, CHANGELOG.md, THIRD_PARTY_NOTICES.md
+└── README.md, README.ru.md, CHANGELOG.md, THIRD_PARTY_NOTICES.md
 ```
 
 Architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Core API: [`crates/quazar-core/API.md`](crates/quazar-core/API.md). Plans & requirements answers: [`docs/plans/`](docs/plans/). Pixel redesign decisions: [`docs/plans/2026-12-27-pixel-redesign.md`](docs/plans/2026-12-27-pixel-redesign.md).
@@ -209,8 +286,10 @@ Architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Core API: [`crates
 
 ## Development
 
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the same checks on every push and pull request to `main`: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` on Ubuntu with the X11/OpenGL/ALSA development packages installed.
+
 ```bash
-make check                                # cargo fmt --check + clippy -D warnings + tests
+make check                                # cargo fmt --check + clippy -D warnings + all 221 tests
 cargo test -p quazar-core                 # 116 tests
 cargo test -p quazar                      # pixel client tests (105)
 cargo build --release -p quazar
@@ -229,14 +308,16 @@ The old 3D renderer (eframe/egui/wgpu, WGSL shaders, Sculta GLB models, 3D audio
 - No WYSIWYG editor (Markdown source + preview), no plugins/custom scripts, no persistent per-document version history, no multiple simultaneous document windows.
 - Search is full-text prefix matching in the current universe; no fuzzy search or cross-universe search.
 - Reminders are in-app (toast + pulsing star), not desktop notifications; trash is emptied manually in Settings (no automatic age-based purge); full zip backup restore is available in the core API and tests, not as a Settings button (use Markdown export/import in the UI).
-- Interface and documentation are English-only.
+- The application interface is English-only; documentation is available in English and Russian.
 - Audio loops/SFX were validated by metrics and seam analysis, not auditioned by ear.
 - Pixel fonts use a 720×450 logical canvas; at window sizes that are not multiples of 720×450 the frame is integer-scaled and letterboxed.
-- No AI/LLM features, no cloud/mobile sync, no analytics, no auto-update, no ICS/Notion import, no AppImage/Flatpak/DEB/PKGBUILD packaging (release binary + `make install`).
+- No AI/LLM features, no cloud/mobile sync, no analytics, no in-app auto-update (update from a git clone with `./update.sh`), no ICS/Notion import, no AppImage/Flatpak/DEB/PKGBUILD packaging (install from source with `./install.sh` or `make install`).
 - Wide tables in Markdown preview scroll horizontally inside the editor; very long code lines wrap within the preview panel.
 
 ---
 
 ## License
 
-Private project; no public license has been chosen. Third-party crates, fonts and asset provenance are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`assets/README.md`](assets/README.md).
+QUAZAR is released under the [MIT License](LICENSE) — © 2026 Vlad175cm.
+
+Bundled JetBrainsMono Nerd Font Mono fonts are licensed under the SIL Open Font License 1.1 ([`assets/fonts/JetBrainsMonoNerdFont-OFL.txt`](assets/fonts/JetBrainsMonoNerdFont-OFL.txt)). Third-party crates and asset provenance are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`assets/README.md`](assets/README.md).

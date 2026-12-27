@@ -33,7 +33,7 @@ Complete visual and rendering redesign: the 3D/eframe/egui/wgpu client and all S
 ### Added — Pixel Edition (`quazar-app`)
 
 - **Logical 720×450 pixel canvas**, integer nearest-neighbour ×2 scaling to 1440×900 (letterboxed integer scale at other sizes), pixel-perfect window→logical mouse mapping.
-- **Pixel art direction** inspired by the concept art in `~/Downloads` and the pixel-UI traditions of Stardew Valley and Dead Cells: deep-indigo/violet/orange palette, ornate pixel window frames with corner ornaments, octagonal radial buttons, pixel key-cap hints, original pixel black hole, planets, comets, asteroids, nebula clouds, 43 pixel icons and a new pixel QUAZAR app icon (512/256/128).
+- **Pixel art direction** inspired by concept art supplied by the author and the pixel-UI traditions of Stardew Valley and Dead Cells: deep-indigo/violet/orange palette, ornate pixel window frames with corner ornaments, octagonal radial buttons, pixel key-cap hints, original pixel black hole, planets, comets, asteroids, nebula clouds, 43 pixel icons and a new pixel QUAZAR app icon (512/256/128).
 - **New pixel fonts**: Press Start 2P, Silkscreen and Pixelify Sans (all SIL OFL 1.1, bundled with license texts).
 - **Living 2D cosmos**: deterministic parallax layers (twinkling stars, nebulae, asteroids), pan with WASD/arrows/drag, quantized wheel zoom anchored at cursor, Home fly-back, smooth flights to stars/planets/dates and return-to-previous-pose on close.
 - **First launch = only the pixel singularity** with the “Click the singularity” hint; light HUD (logo + QUAZAR + tagline, clock/date, pixel key hints, planet emblem) appears after the first interaction.

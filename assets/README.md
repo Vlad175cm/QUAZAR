@@ -3,8 +3,7 @@
 Everything in `assets/sprites/`, `assets/icons/` and `assets/audio/` is **original, procedurally
 generated** pixel art / chiptune audio, produced by the Python scripts in `scripts/` from code,
 palette ramps and hand-authored pixel matrices. No external or copyrighted art, sprites, icons,
-samples or loops were used. The concept art
-(`~/Downloads/7317B7C0-B0DD-4DF6-9E8D-C4E2621B4103.png`) was used only as a visual reference for
+samples or loops were used. Concept art supplied by the author was used only as a visual reference for
 palette, mood and composition.
 
 Fonts in `assets/fonts/` are third-party SIL Open Font License 1.1 files (see [Fonts](#fonts)).

@@ -8,8 +8,8 @@ by `scripts/generate_notices.py`.
 
 * **Pixel-art sprites and icons** (`assets/sprites/*.png`, `assets/icons/*.png`)
   are original generated pixel art created by `scripts/generate_pixel_assets.py`
-  (Python + Pillow + numpy). The visual direction is inspired by the public
-  concept art in `~/Downloads` and by the pixel UI traditions of Stardew Valley
+  (Python + Pillow + numpy). The visual direction is inspired by concept art
+  supplied by the author and by the pixel UI traditions of Stardew Valley
   and Dead Cells, but no third-party art assets are bundled.
 * **Chiptune ambient loops and sound effects** (`assets/audio/*.wav`) are
   original deterministic syntheses created by `scripts/generate_pixel_audio.py`
